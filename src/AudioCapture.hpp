@@ -20,6 +20,9 @@ public:
 
     int getGameSampleRate() const { return m_gameSampleRate; }
     bool isMicDeviceRunning() const { return m_micRunning.load(std::memory_order_relaxed); }
+    bool isMicHealthy() const;
+    void markMicDataReceived();
+    void markMicStopped();
     std::vector<AudioDeviceInfo> getAvailableMicrophones();
     std::string getCurrentMicName() const { return m_currentMicName; }
     float getMicPeakLevel() const;
@@ -33,6 +36,7 @@ private:
     int m_gameSampleRate = 48000;
     bool m_initialized = false;
     std::atomic<bool> m_micRunning{false};
+    std::atomic<uint64_t> m_lastMicDataMs{0};
     std::string m_currentMicName = "Windows Default";
     void* m_dspPtr = nullptr;
     void* m_maContext = nullptr;

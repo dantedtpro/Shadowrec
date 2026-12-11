@@ -5,9 +5,9 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.2",
+	"version": "v1.0.3",
 	"developer": "ShadowRec",
-	"description": "Ultra-lightweight GPU NV12 screen recorder & smooth Replay Buffer for GD with 2-track audio mixer, noise gate, custom keybinds, and StartPos/New Best auto-saving.",
+	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},

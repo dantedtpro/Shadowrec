@@ -46,7 +46,7 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
         }
         rec.pushGameAudio(stereo.data(), stereo.size());
 
-        if (!cfg.recordMic.load(std::memory_order_relaxed) || !AudioCapture::get().isMicDeviceRunning()) {
+        if (!cfg.recordMic.load(std::memory_order_relaxed) || !AudioCapture::get().isMicHealthy()) {
             int gameRate = std::max(8000, AudioCapture::get().getGameSampleRate());
             size_t micFrames = (gameRate == 48000)
                 ? static_cast<size_t>(length)
@@ -65,8 +65,17 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
     return FMOD_OK;
 }
 
+static void micNotificationCallback(const ma_device_notification* pNotification) {
+    if (!pNotification) return;
+    if (pNotification->type == ma_device_notification_type_stopped ||
+        pNotification->type == ma_device_notification_type_rerouted) {
+        AudioCapture::get().markMicStopped();
+    }
+}
+
 static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 frameCount) {
     if (!pInput) return;
+    AudioCapture::get().markMicDataReceived();
 
     auto& cfg = SettingsCache::get();
     float micVol = cfg.micVolume.load(std::memory_order_relaxed);
@@ -228,11 +237,13 @@ void AudioCapture::initMicrophone() {
     config.sampleRate = 48000;
     config.periodSizeInMilliseconds = 10;
     config.dataCallback = micDataCallback;
+    config.notificationCallback = micNotificationCallback;
 
     auto* device = new ma_device();
     if (ma_device_init(ctx, &config, device) != MA_SUCCESS) { delete device; return; }
     if (ma_device_start(device) != MA_SUCCESS) { ma_device_uninit(device); delete device; return; }
     m_maDevice = device;
+    m_lastMicDataMs.store(GetTickCount64(), std::memory_order_relaxed);
     m_micRunning.store(true, std::memory_order_relaxed);
 }
 
@@ -253,4 +264,20 @@ void AudioCapture::shutdown() {
         m_maContext = nullptr;
     }
     m_initialized = false;
+}
+
+void AudioCapture::markMicDataReceived() {
+    m_lastMicDataMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+void AudioCapture::markMicStopped() {
+    m_micRunning.store(false, std::memory_order_relaxed);
+}
+
+bool AudioCapture::isMicHealthy() const {
+    if (!m_micRunning.load(std::memory_order_relaxed)) return false;
+    uint64_t lastMs = m_lastMicDataMs.load(std::memory_order_relaxed);
+    uint64_t nowMs = GetTickCount64();
+    // If mic stops sending callbacks for >300ms (unplugged/sleep), treat as unhealthy so FMOD injects silence
+    return (nowMs >= lastMs) && ((nowMs - lastMs) < 300);
 }

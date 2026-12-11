@@ -89,6 +89,11 @@ class $modify(ShadowMenuLayer, MenuLayer) {
         if (!MenuLayer::init()) return false;
         log::info("ShadowRec: MenuLayer::init safe entry reached");
         SettingsCache::get().initListeners();
+        static bool s_checkedRecovery = false;
+        if (!s_checkedRecovery) {
+            s_checkedRecovery = true;
+            RecorderManager::get().recoverOrphanedRecordings();
+        }
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
             CCNode* btnSpr = CCSprite::create("shadowrec_btn.png"_spr);
@@ -152,7 +157,29 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         int m_bestBeforeAttempt = 0;
         int m_attemptStartPct = 0;
         bool m_startedByLevelEntry = false;
+        bool m_pendingCompleteSave = false;
+        bool m_pendingCompleteReplay = false;
+        std::string m_pendingCompleteTag;
     };
+
+    void flushPendingCompleteSave() {
+        if (!m_fields->m_pendingCompleteSave) return;
+        this->stopActionByTag(774422);
+        m_fields->m_pendingCompleteSave = false;
+        std::string tag = m_fields->m_pendingCompleteTag;
+        bool isRep = m_fields->m_pendingCompleteReplay;
+        if (!RecorderManager::get().isActive()) return;
+        if (isRep) {
+            RecorderManager::get().saveReplayBuffer(tag);
+        } else if (m_fields->m_startedByLevelEntry) {
+            RecorderManager::get().stopSession(true, tag);
+            m_fields->m_startedByLevelEntry = false;
+        }
+    }
+
+    void onDelayedLevelCompleteSave() {
+        flushPendingCompleteSave();
+    }
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects) || !level) return false;
@@ -208,6 +235,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        flushPendingCompleteSave();
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool isReplay = RecorderManager::get().isReplayBufferMode();
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
@@ -288,15 +316,25 @@ class $modify(ShadowPlayLayer, PlayLayer) {
             RecorderManager::get().addChapterMarker(std::format("Complete {} (Att {})", compTag, attNum));
         }
 
-        if (RecorderManager::get().isReplayBufferMode()) {
-            RecorderManager::get().saveReplayBuffer(compTag);
-        } else if (scope != "Always in GD" && m_fields->m_startedByLevelEntry) {
-            RecorderManager::get().stopSession(true, compTag);
-            m_fields->m_startedByLevelEntry = false;
+        // C2: Delay completion save by 5.0s so the full end-screen & final frames are always captured!
+        bool isRep = RecorderManager::get().isReplayBufferMode();
+        if (isRep || (scope != "Always in GD" && m_fields->m_startedByLevelEntry)) {
+            m_fields->m_pendingCompleteSave = true;
+            m_fields->m_pendingCompleteReplay = isRep;
+            m_fields->m_pendingCompleteTag = compTag;
+            this->stopActionByTag(774422);
+            auto seq = CCSequence::create(
+                CCDelayTime::create(5.0f),
+                CCCallFunc::create(this, callfunc_selector(ShadowPlayLayer::onDelayedLevelCompleteSave)),
+                nullptr
+            );
+            seq->setTag(774422);
+            this->runAction(seq);
         }
     }
 
     void onQuit() {
+        flushPendingCompleteSave();
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
 

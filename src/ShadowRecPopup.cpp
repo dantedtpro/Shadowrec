@@ -1162,6 +1162,11 @@ void ShadowRecPopup::onApplyListMode(CCObject*) {
             m->setSettingValue<bool>("auto-record-on-enter", true);
             m->setSettingValue<bool>("save-on-exit", true);
             m->setSettingValue<bool>("show-indicator", false);
+            m->setSettingValue<std::string>("quality-preset", "Quality");
+            m->setSettingValue<std::string>("rate-control", "Constant Quality (CQP/CRF)");
+            if (m->getSettingValue<int64_t>("video-bitrate-mbps") < 35) {
+                m->setSettingValue<int64_t>("video-bitrate-mbps", 35);
+            }
             SettingsCache::get().refreshAll();
             rebuildUI();
             std::string done = Localization::isSpanish()

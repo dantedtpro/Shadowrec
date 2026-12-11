@@ -17,7 +17,20 @@ RecorderManager& RecorderManager::get() {
     return instance;
 }
 
-RecorderManager::~RecorderManager() { stopSession(!m_isReplayBuffer.load(), "AutoSaved"); }
+RecorderManager::~RecorderManager() {
+    m_active.store(false);
+    m_stopThreads.store(true);
+    m_videoCv.notify_all();
+    m_gameAudioCv.notify_all();
+    m_micAudioCv.notify_all();
+    cleanupHandles();
+    if (m_ffmpegProc.hProcess) {
+        WaitForSingleObject(m_ffmpegProc.hProcess, 3000);
+        CloseHandle(m_ffmpegProc.hProcess);
+        CloseHandle(m_ffmpegProc.hThread);
+        ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
+    }
+}
 
 static std::string sanitizeFilename(std::string name) {
     for (char& c : name) {
@@ -97,8 +110,15 @@ static void enforceClipsFolderLimitAsync(std::filesystem::path outDir) {
 
         for (auto const& entry : std::filesystem::directory_iterator(outDir, ec)) {
             if (!entry.is_regular_file(ec)) continue;
+            auto fname = entry.path().filename().string();
+            if (fname.rfind(".temp_rec_", 0) == 0 || fname.rfind("Recovered_", 0) == 0) continue;
             auto ext = entry.path().extension().string();
             if (ext != ".mp4" && ext != ".mkv") continue;
+            // Only manage files matching GD ShadowRec's _YYYY-MM-DD_HH-MM-SS naming convention
+            auto stem = entry.path().stem().string();
+            if (stem.size() < 20) continue;
+            auto tail = stem.substr(stem.size() - 20);
+            if (tail[0] != '_' || tail[5] != '-' || tail[8] != '-' || tail[11] != '_' || tail[14] != '-' || tail[17] != '-') continue;
             uint64_t sz = entry.file_size(ec);
             auto mt = entry.last_write_time(ec);
             totalBytes += sz;
@@ -359,9 +379,10 @@ std::string RecorderManager::buildFFmpegCommand(
     int gameSampleRate = AudioCapture::get().getGameSampleRate();
 
     std::string vfFilter = "vflip";
-    if (resolution == "1920x1080") vfFilter += ",scale=1920:1080:flags=bilinear";
-    else if (resolution == "1280x720") vfFilter += ",scale=1280:720:flags=bilinear";
-    else if (resolution == "854x480") vfFilter += ",scale=854:480:flags=bilinear";
+    if (resolution == "1920x1080") vfFilter += ",scale=1920:1080:flags=bilinear:out_color_matrix=bt709:out_range=tv";
+    else if (resolution == "1280x720") vfFilter += ",scale=1280:720:flags=bilinear:out_color_matrix=bt709:out_range=tv";
+    else if (resolution == "854x480") vfFilter += ",scale=854:480:flags=bilinear:out_color_matrix=bt709:out_range=tv";
+    else vfFilter += ",scale=in_w:in_h:out_color_matrix=bt709:out_range=tv";
 
     // Keyframe every 1 second so Replay Buffer cuts cleanly at 1s boundaries
     std::string gopArg = std::format("-g {}", m_fps);
@@ -415,7 +436,7 @@ std::string RecorderManager::buildFFmpegCommand(
 
     std::string outputTarget;
     if (replayToStdout) {
-        outputTarget = "-f mpegts -mpegts_flags +resend_headers pipe:1";
+        outputTarget = "-f mpegts -muxdelay 0 -muxpreload 0 -flush_packets 1 -mpegts_flags +resend_headers pipe:1";
     } else {
         std::string extraOut = (container == "mp4") ? "-movflags +faststart" : "";
         outputTarget = std::format("{} \"{}\"", extraOut, outFile.string());
@@ -439,7 +460,7 @@ std::string RecorderManager::buildFFmpegCommand(
         "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
         "-f f32le -ar {} -ac 2 -i \"{}\" "
         "-f f32le -ar 48000 -ac 2 -i \"{}\" "
-        "-vf \"{}\" {} {} {}",
+        "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
         gameSampleRate, pipeGame, pipeMic, vfFilter, vArgs, audioMapArgs, outputTarget
     );
@@ -468,34 +489,41 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
 
     HANDLE hStdoutWrite = INVALID_HANDLE_VALUE;
     HANDLE hNul = INVALID_HANDLE_VALUE;
+    HANDLE hErrLog = INVALID_HANDLE_VALUE;
     STARTUPINFOA si{};
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
     si.wShowWindow = SW_HIDE;
-    BOOL inheritHandles = FALSE;
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = nullptr;
+
+    hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    auto errLogPath = std::filesystem::path(Mod::get()->getSaveDir().string()) / "ffmpeg_last.log";
+    hErrLog = CreateFileA(errLogPath.string().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     if (replayToStdout) {
-        SECURITY_ATTRIBUTES sa{};
-        sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-        sa.bInheritHandle = TRUE;
-        sa.lpSecurityDescriptor = nullptr;
-
         if (!CreatePipe(&m_hStdoutRead, &hStdoutWrite, &sa, 512 * 1024)) {
+            if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+            if (hErrLog != INVALID_HANDLE_VALUE) CloseHandle(hErrLog);
             cleanupHandles();
             return false;
         }
         SetHandleInformation(m_hStdoutRead, HANDLE_FLAG_INHERIT, 0);
-        hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        si.dwFlags |= STARTF_USESTDHANDLES;
         si.hStdOutput = hStdoutWrite;
-        si.hStdError = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_ERROR_HANDLE);
-        si.hStdInput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_INPUT_HANDLE);
-        inheritHandles = TRUE;
+    } else {
+        si.hStdOutput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_OUTPUT_HANDLE);
     }
+    si.hStdError = (hErrLog != INVALID_HANDLE_VALUE) ? hErrLog : ((hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_ERROR_HANDLE));
+    si.hStdInput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_INPUT_HANDLE);
+    BOOL inheritHandles = TRUE;
 
     m_resolvedEncoder = encoderOverride.empty() ? resolveVideoEncoder() : encoderOverride;
     std::string cmd = buildFFmpegCommand(outFile, pipeVidName, pipeGameName, pipeMicName, replayToStdout, m_resolvedEncoder);
     ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
+    m_ffmpegFailed.store(false, std::memory_order_relaxed);
 
     // Launch FFmpeg at BELOW_NORMAL_PRIORITY_CLASS so Windows ALWAYS prioritizes Geometry Dash
     BOOL ok = CreateProcessA(
@@ -503,12 +531,9 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
         CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
         nullptr, nullptr, &si, &m_ffmpegProc
     );
-    if (hStdoutWrite != INVALID_HANDLE_VALUE) {
-        CloseHandle(hStdoutWrite);
-    }
-    if (hNul != INVALID_HANDLE_VALUE) {
-        CloseHandle(hNul);
-    }
+    if (hStdoutWrite != INVALID_HANDLE_VALUE) CloseHandle(hStdoutWrite);
+    if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+    if (hErrLog != INVALID_HANDLE_VALUE) CloseHandle(hErrLog);
 
     if (!ok) {
         cleanupHandles();
@@ -611,16 +636,30 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
 
 void RecorderManager::handleWindowResize(int newW, int newH) {
     if (newW < 64 || newH < 64 || (newW == m_srcWidth && newH == m_srcHeight)) return;
+    m_pendingResizeW.store(newW, std::memory_order_relaxed);
+    m_pendingResizeH.store(newH, std::memory_order_relaxed);
+    m_lastResizeReqMs.store(GetTickCount64(), std::memory_order_relaxed);
+
     if (m_resizePending.exchange(true)) return;
     std::string sessionCopy = m_currentSessionName;
-    Loader::get()->queueInMainThread([this, sessionCopy, newW, newH]() {
-        if (m_active.load()) {
-            stopSession(false);
-            VideoCapture::get().reset();
-            startSession(sessionCopy, newW, newH);
+    // Debounce 400ms so dragging window border doesn't spam FFmpeg restarts, and ALWAYS preserve footage!
+    std::thread([this, sessionCopy]() {
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            uint64_t elapsed = GetTickCount64() - m_lastResizeReqMs.load(std::memory_order_relaxed);
+            if (elapsed >= 400) break;
         }
-        m_resizePending.store(false);
-    });
+        int finalW = m_pendingResizeW.load(std::memory_order_relaxed);
+        int finalH = m_pendingResizeH.load(std::memory_order_relaxed);
+        Loader::get()->queueInMainThread([this, sessionCopy, finalW, finalH]() {
+            if (m_active.load() && (finalW != m_srcWidth || finalH != m_srcHeight)) {
+                stopSession(true, "Part");
+                VideoCapture::get().reset();
+                startSession(sessionCopy, finalW, finalH);
+            }
+            m_resizePending.store(false);
+        });
+    }).detach();
 }
 
 void RecorderManager::stopSession(bool keepRecording, std::string const& suffixTag) {
@@ -633,19 +672,30 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
     m_stopThreads.store(true);
     m_videoCv.notify_all(); m_gameAudioCv.notify_all(); m_micAudioCv.notify_all();
-    if (m_videoThread.joinable()) {
-        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_videoThread.native_handle()));
-        m_videoThread.join();
-    }
+
+    auto joinThreadSafely = [&](std::thread& th, HANDLE pipeHandle) {
+        if (!th.joinable()) return;
+        HANDLE hTh = reinterpret_cast<HANDLE>(th.native_handle());
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            if (pipeHandle != INVALID_HANDLE_VALUE) CancelIoEx(pipeHandle, nullptr);
+            CancelSynchronousIo(hTh);
+            if (WaitForSingleObject(hTh, 50) == WAIT_OBJECT_0) break;
+        }
+        if (WaitForSingleObject(hTh, 0) != WAIT_OBJECT_0 && m_ffmpegProc.hProcess) {
+            TerminateProcess(m_ffmpegProc.hProcess, 1);
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                if (pipeHandle != INVALID_HANDLE_VALUE) CancelIoEx(pipeHandle, nullptr);
+                CancelSynchronousIo(hTh);
+                if (WaitForSingleObject(hTh, 50) == WAIT_OBJECT_0) break;
+            }
+        }
+        th.join();
+    };
+
+    joinThreadSafely(m_videoThread, m_hPipeVideo);
     m_writerRunning.store(false, std::memory_order_release);
-    if (m_gameAudioThread.joinable()) {
-        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_gameAudioThread.native_handle()));
-        m_gameAudioThread.join();
-    }
-    if (m_micAudioThread.joinable()) {
-        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_micAudioThread.native_handle()));
-        m_micAudioThread.join();
-    }
+    joinThreadSafely(m_gameAudioThread, m_hPipeGameAudio);
+    joinThreadSafely(m_micAudioThread, m_hPipeMicAudio);
 
     // Close input pipes first so FFmpeg receives EOF and closes stdout cleanly
     if (m_hPipeVideo != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeVideo); m_hPipeVideo = INVALID_HANDLE_VALUE; }
@@ -660,10 +710,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         m_videoQueue.clear();
     }
 
-    if (m_replayReaderThread.joinable()) {
-        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_replayReaderThread.native_handle()));
-        m_replayReaderThread.join();
-    }
+    joinThreadSafely(m_replayReaderThread, m_hStdoutRead);
     cleanupHandles();
 
     { std::lock_guard lock(m_gameAudioMutex); m_gameAudioQueue.clear(); }
@@ -696,8 +743,15 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     uint64_t totalDrops = getDroppedOrPaddedFrames();
 
     std::thread([procCopy, tempFileCopy, keepRecording, wasReplay, ext, safeName, tagPart, chaptersCopy = std::move(chaptersCopy), ffmpegPath, totalDrops]() {
+        bool ffmpegExitedCleanly = true;
         if (procCopy.hProcess) {
-            WaitForSingleObject(procCopy.hProcess, 5000);
+            // Wait up to 2 minutes for huge multi-GB RAW sessions to flush & finalize cleanly
+            DWORD waitRes = WaitForSingleObject(procCopy.hProcess, 120000);
+            if (waitRes != WAIT_OBJECT_0) {
+                ffmpegExitedCleanly = false;
+                TerminateProcess(procCopy.hProcess, 1);
+                WaitForSingleObject(procCopy.hProcess, 3000);
+            }
             CloseHandle(procCopy.hProcess);
             CloseHandle(procCopy.hThread);
         }
@@ -715,14 +769,13 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         bool savedOk = false;
 
         // Automatically embed chapter markers for long sessions with >= 1 highlight/death marker
-        if (!chaptersCopy.empty()) {
+        if (!chaptersCopy.empty() && ffmpegExitedCleanly) {
             auto metaPath = tempFileCopy;
             metaPath += ".ffmeta";
             {
                 std::ofstream mf(metaPath, std::ios::binary | std::ios::trunc);
                 if (mf.is_open()) {
-                    mf << ";FFMETADATA1
-";
+                    mf << ";FFMETADATA1\n";
                     for (size_t i = 0; i < chaptersCopy.size(); ++i) {
                         int64_t startMs = std::max<int64_t>(0, chaptersCopy[i].timeMs);
                         int64_t endMs = (i + 1 < chaptersCopy.size())
@@ -732,19 +785,14 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
                         for (char& ch : cleanTitle) {
                             if (ch == '\n' || ch == '\r' || ch == '=' || ch == ';') ch = ' ';
                         }
-                        mf << "[CHAPTER]
-TIMEBASE=1/1000
-START=" << startMs << "
-END=" << endMs << "
-title=" << cleanTitle << "
-";
+                        mf << "[CHAPTER]\nTIMEBASE=1/1000\nSTART=" << startMs << "\nEND=" << endMs << "\ntitle=" << cleanTitle << "\n";
                     }
                 }
             }
 
             std::string extraOut = (ext == "mp4") ? "-movflags +faststart" : "";
             std::string cmd = std::format(
-                ""{}" -y -loglevel error -i "{}" -i "{}" -map_metadata 1 -map 0 -c copy {} "{}"",
+                "\"{}\" -y -loglevel error -i \"{}\" -i \"{}\" -map_metadata 1 -map 0 -c copy {} \"{}\"",
                 ffmpegPath.string(), tempFileCopy.string(), metaPath.string(), extraOut, finalPath.string()
             );
             STARTUPINFOA si{};
@@ -753,11 +801,17 @@ title=" << cleanTitle << "
             si.wShowWindow = SW_HIDE;
             PROCESS_INFORMATION pi{};
             if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) {
-                WaitForSingleObject(pi.hProcess, 15000);
-                DWORD exitCode = 1;
-                if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0 && std::filesystem::exists(finalPath, ec) && std::filesystem::file_size(finalPath, ec) > 0) {
-                    savedOk = true;
-                    std::filesystem::remove(tempFileCopy, ec);
+                DWORD remuxWait = WaitForSingleObject(pi.hProcess, 120000);
+                if (remuxWait != WAIT_OBJECT_0) {
+                    TerminateProcess(pi.hProcess, 1);
+                    WaitForSingleObject(pi.hProcess, 3000);
+                    std::filesystem::remove(finalPath, ec);
+                } else {
+                    DWORD exitCode = 1;
+                    if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0 && std::filesystem::exists(finalPath, ec) && std::filesystem::file_size(finalPath, ec) > 0) {
+                        savedOk = true;
+                        std::filesystem::remove(tempFileCopy, ec);
+                    }
                 }
                 CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
@@ -780,6 +834,13 @@ title=" << cleanTitle << "
                     totalDrops == 0 ? NotificationIcon::Success : NotificationIcon::Warning
                 )->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
+            });
+        } else {
+            Loader::get()->queueInMainThread([tempFileCopy]() {
+                Notification::create(
+                    "Save rename failed! Raw file kept at: " + tempFileCopy.filename().string(),
+                    NotificationIcon::Error
+                )->show();
             });
         }
     }).detach();
@@ -839,23 +900,81 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
     }
     if (snapshot.empty()) return false;
 
-    // Keyframe alignment: scan up to first 35% of MPEG-TS stream for clean PAT (PID 0x0000) or random_access_indicator
+    // C7: True MPEG-TS video keyframe alignment (learn video PID from PAT/PMT, prepend PAT+PMT, cut at video IDR)
     size_t startOffset = 0;
-    constexpr size_t kTsPkt = 188;
-    size_t maxScan = std::min(snapshot.size(), snapshot.size() * 35 / 100);
-    for (size_t i = 0; i + kTsPkt <= maxScan; ) {
-        if (snapshot[i] != 0x47) { ++i; continue; }
-        uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
-        bool hasAdapt = (snapshot[i + 3] & 0x20) != 0;
-        bool isRandomAccess = hasAdapt && (snapshot[i + 4] > 0) && ((snapshot[i + 5] & 0x40) != 0);
-        if (pid == 0x0000 || isRandomAccess) {
-            startOffset = i;
-            break;
+    std::vector<uint8_t> cachedPatPmt;
+    {
+        constexpr size_t kTsPkt = 188;
+        uint16_t pmtPid = 0xFFFF;
+        uint16_t videoPid = 0xFFFF;
+        size_t patPos = std::string::npos;
+        size_t pmtPos = std::string::npos;
+
+        // Pass 1: discover PAT, PMT, and elementary video stream PID (H.264=0x1B, HEVC=0x24)
+        size_t headerScan = std::min<size_t>(snapshot.size(), 1024 * 1024);
+        for (size_t i = 0; i + kTsPkt <= headerScan; ) {
+            if (snapshot[i] != 0x47) { ++i; continue; }
+            bool pusi = (snapshot[i + 1] & 0x40) != 0;
+            uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
+            uint8_t afc = (snapshot[i + 3] >> 4) & 0x03;
+            size_t payloadOff = 4;
+            if (afc == 3) payloadOff += 1 + snapshot[i + 4];
+            if ((afc == 1 || afc == 3) && pusi && payloadOff < kTsPkt) {
+                size_t secStart = payloadOff + 1 + snapshot[i + payloadOff];
+                if (pid == 0x0000 && pmtPid == 0xFFFF && secStart + 12 < kTsPkt) {
+                    patPos = i;
+                    uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
+                    size_t progEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
+                    for (size_t p = secStart + 8; p + 4 <= progEnd; p += 4) {
+                        uint16_t progNum = (static_cast<uint16_t>(snapshot[i + p]) << 8) | snapshot[i + p + 1];
+                        if (progNum != 0) {
+                            pmtPid = ((static_cast<uint16_t>(snapshot[i + p + 2] & 0x1F)) << 8) | snapshot[i + p + 3];
+                            break;
+                        }
+                    }
+                } else if (pmtPid != 0xFFFF && pid == pmtPid && videoPid == 0xFFFF && secStart + 12 < kTsPkt) {
+                    pmtPos = i;
+                    uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
+                    uint16_t progInfoLen = ((static_cast<uint16_t>(snapshot[i + secStart + 10] & 0x0F)) << 8) | snapshot[i + secStart + 11];
+                    size_t esStart = secStart + 12 + progInfoLen;
+                    size_t esEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
+                    for (size_t p = esStart; p + 5 <= esEnd; ) {
+                        uint8_t sType = snapshot[i + p];
+                        uint16_t esPid = ((static_cast<uint16_t>(snapshot[i + p + 1] & 0x1F)) << 8) | snapshot[i + p + 2];
+                        uint16_t esInfoLen = ((static_cast<uint16_t>(snapshot[i + p + 3] & 0x0F)) << 8) | snapshot[i + p + 4];
+                        if (sType == 0x1B || sType == 0x24) {
+                            videoPid = esPid;
+                            break;
+                        }
+                        p += 5 + esInfoLen;
+                    }
+                }
+            }
+            if (videoPid != 0xFFFF) break;
+            i += kTsPkt;
         }
-        i += kTsPkt;
-    }
-    if (startOffset > 0 && startOffset + kTsPkt < snapshot.size()) {
-        snapshot.erase(snapshot.begin(), snapshot.begin() + startOffset);
+
+        // Pass 2: find first video IDR packet (PID == videoPid && PUSI && RAI)
+        if (videoPid != 0xFFFF) {
+            size_t maxScan = std::min(snapshot.size(), snapshot.size() * 45 / 100);
+            for (size_t i = 0; i + kTsPkt <= maxScan; ) {
+                if (snapshot[i] != 0x47) { ++i; continue; }
+                bool pusi = (snapshot[i + 1] & 0x40) != 0;
+                uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
+                bool hasAdapt = (snapshot[i + 3] & 0x20) != 0;
+                bool isRai = hasAdapt && (snapshot[i + 4] > 0) && ((snapshot[i + 5] & 0x40) != 0);
+                if (pid == videoPid && pusi && isRai) {
+                    startOffset = i;
+                    if (patPos != std::string::npos && pmtPos != std::string::npos) {
+                        cachedPatPmt.reserve(kTsPkt * 2);
+                        cachedPatPmt.insert(cachedPatPmt.end(), snapshot.begin() + patPos, snapshot.begin() + patPos + kTsPkt);
+                        cachedPatPmt.insert(cachedPatPmt.end(), snapshot.begin() + pmtPos, snapshot.begin() + pmtPos + kTsPkt);
+                    }
+                    break;
+                }
+                i += kTsPkt;
+            }
+        }
     }
 
     auto ts = formatLocalTimestamp();
@@ -869,7 +988,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         ffmpegPath.string(), extraOut, finalPath.string()
     );
 
-    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapshot)]() mutable {
+    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapshot), patPmt = std::move(cachedPatPmt), startOffset]() mutable {
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(SECURITY_ATTRIBUTES);
         sa.bInheritHandle = TRUE;
@@ -901,7 +1020,11 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
             return;
         }
 
-        size_t offset = 0;
+        if (!patPmt.empty()) {
+            DWORD written = 0;
+            WriteFile(hStdinWrite, patPmt.data(), static_cast<DWORD>(patPmt.size()), &written, nullptr);
+        }
+        size_t offset = (startOffset < data.size()) ? startOffset : 0;
         while (offset < data.size()) {
             DWORD toWrite = static_cast<DWORD>(std::min<size_t>(65536, data.size() - offset));
             DWORD written = 0;
@@ -1140,7 +1263,21 @@ void RecorderManager::videoWriterLoop() {
                 }
                 if (!job.ownedData.empty()) releaseFrameBuffer(std::move(job.ownedData));
             }
-            if (!ok) break;
+            if (!ok) {
+                if (!m_stopThreads.load() && m_active.load() && !m_ffmpegFailed.exchange(true)) {
+                    Loader::get()->queueInMainThread([this]() {
+                        bool wasRep = m_isReplayBuffer.load();
+                        stopSession(!wasRep, "Interrupted");
+                        Notification::create(
+                            Localization::isSpanish()
+                                ? "FFmpeg se detuvo inesperadamente! Revisar ffmpeg_last.log"
+                                : "FFmpeg stopped unexpectedly! Check ffmpeg_last.log",
+                            NotificationIcon::Error
+                        )->show();
+                    });
+                }
+                break;
+            }
             ++framesWritten;
             if (!hasFirstFrame) {
                 hasFirstFrame = true;
@@ -1232,4 +1369,38 @@ void RecorderManager::addChapterMarker(std::string const& title) {
     std::lock_guard lock(m_chaptersMutex);
     if (m_chapters.size() >= 200) return;
     m_chapters.push_back({ std::max<int64_t>(0, elapsedMs), title });
+}
+
+void RecorderManager::recoverOrphanedRecordings() {
+    std::error_code ec;
+    auto outDir = getResolvedOutputDir();
+    int recoveredCount = 0;
+    std::string lastRecovered;
+    for (auto const& entry : std::filesystem::directory_iterator(outDir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        auto fname = entry.path().filename().string();
+        if (fname.rfind(".temp_rec_", 0) != 0) continue;
+        auto ext = entry.path().extension().string();
+        if (ext != ".mkv" && ext != ".mp4") continue;
+        uint64_t sz = entry.file_size(ec);
+        if (sz == 0) {
+            std::filesystem::remove(entry.path(), ec);
+            continue;
+        }
+        auto ts = formatLocalTimestamp();
+        auto dest = outDir / std::format("Recovered_{}_{}{}", ts, recoveredCount + 1, ext);
+        std::filesystem::rename(entry.path(), dest, ec);
+        if (!ec) {
+            ++recoveredCount;
+            lastRecovered = dest.filename().string();
+        }
+    }
+    if (recoveredCount > 0) {
+        Notification::create(
+            Localization::isSpanish()
+                ? std::format("Recuperadas {} grabaciones tras cierre previo ({})", recoveredCount, lastRecovered)
+                : std::format("Recovered {} recording(s) from previous crash ({})", recoveredCount, lastRecovered),
+            NotificationIcon::Warning
+        )->show();
+    }
 }

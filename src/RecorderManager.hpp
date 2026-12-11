@@ -37,6 +37,7 @@ public:
     void stopSession(bool keepRecording, std::string const& suffixTag = "");
     bool saveReplayBuffer(std::string const& customTag = "Replay");
     void addChapterMarker(std::string const& title);
+    void recoverOrphanedRecordings();
 
     bool isActive() const { return m_active.load(); }
     bool isWriterIdle() const { return !m_writerRunning.load(std::memory_order_acquire); }
@@ -101,6 +102,10 @@ private:
     int m_outHeight = 0;
     std::atomic<bool> m_nv12Pipeline{false};
     std::atomic<bool> m_resizePending{false};
+    std::atomic<int> m_pendingResizeW{0};
+    std::atomic<int> m_pendingResizeH{0};
+    std::atomic<uint64_t> m_lastResizeReqMs{0};
+    std::atomic<bool> m_ffmpegFailed{false};
     int m_fps = 60;
     std::string m_resolvedEncoder = "libx264";
     std::atomic<bool> m_gpuProbeDone{false};

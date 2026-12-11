@@ -1,4 +1,4 @@
-# GD ShadowRec (v1.0.2)
+# GD ShadowRec (v1.0.3)
 
 GD ShadowRec is a native hardware-accelerated screen recorder and contiguous-RAM Replay Buffer for Geometry Dash (Windows / Geode SDK v6.1.0 / GD 2.2091). Engineered for minimal FPS, CPU, and RAM impact with zero gameplay interference and smart automation tailored for Geometry Dash runs.
 

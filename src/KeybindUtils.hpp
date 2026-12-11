@@ -135,6 +135,13 @@ public:
 
     static bool isComboPressed(ParsedKeybind const& kb) {
         if (kb.mainVk == 0) return false;
+        // Only trigger hotkeys when Geometry Dash is the active foreground window
+        HWND fgWin = GetForegroundWindow();
+        if (!fgWin) return false;
+        DWORD fgPid = 0;
+        GetWindowThreadProcessId(fgWin, &fgPid);
+        if (fgPid != GetCurrentProcessId()) return false;
+
         bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
