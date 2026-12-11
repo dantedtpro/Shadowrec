@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v4.0.0",
+	"version": "v4.1.0",
 	"developer": "ShadowRec",
 	"description": "Integrated screen recorder & Replay Buffer for GD with multi-track audio mixer, noise gate, custom keybinds, and hardware encoding.",
 	"dependencies": {
@@ -15,6 +15,7 @@
 		"language": {
 			"type": "string",
 			"name": "Language / Idioma",
+			"description": "Selects the display language for the Studio UI and notifications.\nSelecciona el idioma de la interfaz y notificaciones.",
 			"default": "English",
 			"one-of": [
 				"English",
@@ -24,11 +25,13 @@
 		"enabled": {
 			"type": "bool",
 			"name": "Enable ShadowRec",
+			"description": "Master switch to enable or disable background capture hooks and hotkeys.",
 			"default": true
 		},
 		"record-scope": {
 			"type": "string",
 			"name": "Recording Scope",
+			"description": "Defines when ShadowRec captures video:\n• Any Level: Records automatically in any level.\n• Whitelist Only: Records only in levels marked 'REC: ON' on their info page.\n• Always in GD: Records continuously from the moment Geometry Dash opens.",
 			"default": "Any Level",
 			"one-of": [
 				"Always in GD",
@@ -39,16 +42,19 @@
 		"auto-record-on-enter": {
 			"type": "bool",
 			"name": "Auto-Start Recording When Entering Level",
+			"description": "Automatically starts a recording session upon entering an eligible level (unless a session is already running).",
 			"default": true
 		},
 		"save-on-exit": {
 			"type": "bool",
 			"name": "Save Recording When Exiting Level",
+			"description": "When enabled, exiting a level manually keeps the recorded session up to that moment instead of discarding it. Ideal for showcases or long sessions.",
 			"default": false
 		},
 		"save-mode": {
 			"type": "string",
 			"name": "Auto-Save Mode on Attempt End",
+			"description": "Controls which attempts are kept in Direct Recording mode:\n• 100% Only: Saves only completed runs.\n• 100% or New Best: Saves completions and new personal bests above the minimum %.\n• All Attempts: Saves every attempt above the minimum %.\n• Manual / Replay Buffer Only: Never auto-saves on death; save via hotkey or Replay Buffer.",
 			"default": "100% or New Best",
 			"one-of": [
 				"100% Only",
@@ -60,6 +66,7 @@
 		"min-percent-save": {
 			"type": "int",
 			"name": "Minimum Percentage to Save Attempts (%)",
+			"description": "Minimum progress percentage required before an attempt can be auto-saved (1% - 99%). Recommended: 15% - 30%.",
 			"default": 15,
 			"min": 1,
 			"max": 99
@@ -67,16 +74,19 @@
 		"record-practice": {
 			"type": "bool",
 			"name": "Record in Practice Mode",
+			"description": "Allows automatic recording and attempt saving while playing in Practice Mode.",
 			"default": false
 		},
 		"replay-buffer-mode": {
 			"type": "bool",
 			"name": "Replay Buffer Mode (Keep Last X Sec in RAM)",
+			"description": "Continuously stores the last X seconds of gameplay in system RAM with zero disk writes until you press the Save Clip hotkey or complete a level.",
 			"default": false
 		},
 		"replay-seconds": {
 			"type": "int",
 			"name": "Replay Buffer: Max Duration (Seconds)",
+			"description": "Maximum time window kept in RAM during Replay Buffer mode (10s - 600s). Standard / Recommended: 45s - 90s.",
 			"default": 60,
 			"min": 10,
 			"max": 600
@@ -84,6 +94,7 @@
 		"max-ram-mb": {
 			"type": "int",
 			"name": "Max RAM Usage for Buffers (MB)",
+			"description": "Hard memory ceiling for the Replay Buffer ring buffer (256 MB - 8192 MB). Recommended: 1024 MB - 2048 MB for 1080p 60fps.",
 			"default": 1024,
 			"min": 256,
 			"max": 8192
@@ -91,16 +102,19 @@
 		"save-hotkey-combo": {
 			"type": "string",
 			"name": "Save Clip / Replay Key Combination",
+			"description": "Global keybind to save the current Replay Buffer or split & save a Direct Recording clip (e.g., F9, Ctrl+Shift+S, Alt+F9). Configure easily in the Studio UI.",
 			"default": "F9"
 		},
 		"toggle-rec-hotkey-combo": {
 			"type": "string",
 			"name": "Start / Stop Recording Key Combination",
+			"description": "Global keybind to manually start or stop recording at any time (e.g., F10, Ctrl+Shift+R).",
 			"default": "F10"
 		},
 		"resolution": {
 			"type": "string",
 			"name": "Output Resolution",
+			"description": "Target output resolution. 'Native' captures at your exact Geometry Dash window/fullscreen resolution without scaling overhead.",
 			"default": "Native",
 			"one-of": [
 				"Native",
@@ -112,6 +126,7 @@
 		"fps": {
 			"type": "int",
 			"name": "Recording FPS",
+			"description": "Target frame rate for recorded videos (30 to 240 FPS).\n• 60 FPS: Standard for YouTube, smooth and lightweight.\n• 120 / 240 FPS: Best for slow-motion edits and Extreme Demons.",
 			"default": 60,
 			"min": 30,
 			"max": 240
@@ -119,6 +134,7 @@
 		"video-encoder": {
 			"type": "string",
 			"name": "Video Encoder",
+			"description": "Hardware or CPU encoder used by FFmpeg:\n• h264_amf / hevc_amf: AMD Radeon GPU hardware encoding.\n• h264_nvenc: NVIDIA GeForce GPU hardware encoding.\n• h264_qsv: Intel QuickSync GPU encoding.\n• libx264: CPU software encoding (universal fallback).",
 			"default": "h264_amf",
 			"one-of": [
 				"h264_amf",
@@ -131,6 +147,7 @@
 		"quality-preset": {
 			"type": "string",
 			"name": "Encoding Quality Preset",
+			"description": "Balances GPU/CPU load against visual sharpness:\n• Speed: Lowest latency, zero frame drops.\n• Balanced: Best all-around visual quality.\n• Quality: Highest compression detail.",
 			"default": "Speed",
 			"one-of": [
 				"Speed",
@@ -141,6 +158,7 @@
 		"video-bitrate-mbps": {
 			"type": "int",
 			"name": "Video Bitrate (Mbps)",
+			"description": "Target video data rate in Megabits per second (2 - 80 Mbps).\nRecommended:\n• 1080p 60fps: 16 - 24 Mbps\n• 1080p 120/240fps: 30 - 50 Mbps",
 			"default": 16,
 			"min": 2,
 			"max": 80
@@ -148,6 +166,7 @@
 		"container-format": {
 			"type": "string",
 			"name": "Container Format",
+			"description": "• mp4: Universal compatibility with all video editors, Discord, and browsers.\n• mkv: Crash-safe container that preserves video even if the game closes unexpectedly.",
 			"default": "mp4",
 			"one-of": [
 				"mp4",
@@ -157,6 +176,7 @@
 		"audio-tracks": {
 			"type": "string",
 			"name": "Audio Tracks",
+			"description": "• 2 Tracks (Game + Mic Separated): Exports isolated Game audio (Track 1) and Microphone audio (Track 2) for independent editing in Premiere/Resolve/Vegas.\n• 1 Track (Mixed): Combines both into a single stereo track.",
 			"default": "2 Tracks (Game + Mic Separated)",
 			"one-of": [
 				"2 Tracks (Game + Mic Separated)",
@@ -166,6 +186,7 @@
 		"audio-encoder": {
 			"type": "string",
 			"name": "Audio Encoder",
+			"description": "• aac: Standard audio codec for MP4 and universal playback.\n• libopus: High-efficiency modern audio codec (recommended for MKV).",
 			"default": "aac",
 			"one-of": [
 				"aac",
@@ -175,6 +196,7 @@
 		"audio-bitrate-kbps": {
 			"type": "int",
 			"name": "Audio Bitrate (kbps)",
+			"description": "Audio encoding bitrate per track (96 - 320 kbps). Standard / Recommended: 192 kbps.",
 			"default": 192,
 			"min": 96,
 			"max": 320
@@ -182,11 +204,13 @@
 		"record-mic": {
 			"type": "bool",
 			"name": "Enable Microphone Input",
+			"description": "Captures your microphone onto Track 2 (or mixes it into Track 1).",
 			"default": true
 		},
 		"mic-device-index": {
 			"type": "int",
 			"name": "Microphone Device Index (-1 = Windows Default)",
+			"description": "Hardware index of the selected microphone (-1 uses your Windows default recording device). Easier to switch with the arrows in the Studio UI.",
 			"default": -1,
 			"min": -1,
 			"max": 32
@@ -194,6 +218,7 @@
 		"mic-volume": {
 			"type": "float",
 			"name": "Microphone Volume (0.0 to 2.0)",
+			"description": "Microphone gain multiplier from 0.0 (0%) to 2.0 (200%). Recommended: 1.0 - 1.3 (100% - 130%).",
 			"default": 1.0,
 			"min": 0.0,
 			"max": 2.0
@@ -201,6 +226,7 @@
 		"game-volume": {
 			"type": "float",
 			"name": "Game Volume (0.0 to 2.0)",
+			"description": "Geometry Dash audio gain multiplier from 0.0 (0%) to 2.0 (200%). Recommended: 0.85 - 1.0 (85% - 100%).",
 			"default": 1.0,
 			"min": 0.0,
 			"max": 2.0
@@ -208,6 +234,7 @@
 		"mic-noise-gate": {
 			"type": "float",
 			"name": "Microphone Noise Gate (0.0 = Disabled)",
+			"description": "Automatically mutes microphone input when volume falls below this threshold (0.00 - 0.20). Recommended: 0.01 - 0.03 to filter soft mouse clicks and room noise.",
 			"default": 0.01,
 			"min": 0.0,
 			"max": 0.2
@@ -215,16 +242,19 @@
 		"show-indicator": {
 			"type": "bool",
 			"name": "Show Red REC Badge in Corner",
+			"description": "Displays a subtle '● REC' badge in the top-left corner while playing a level so you always know capture is active.",
 			"default": true
 		},
 		"ffmpeg-path": {
 			"type": "file",
 			"name": "Path to ffmpeg.exe",
+			"description": "Full path to your ffmpeg.exe binary. Leave as 'ffmpeg.exe' if FFmpeg is already added to your Windows System PATH.",
 			"default": "ffmpeg.exe"
 		},
 		"output-dir": {
 			"type": "folder",
 			"name": "Output Videos Folder",
+			"description": "Destination folder where recorded videos and replays are saved. Leave empty to use the mod's default 'clips' folder.",
 			"default": ""
 		}
 	}
