@@ -122,7 +122,7 @@ void AudioCapture::initFMODTap() {
 
 std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
     std::vector<AudioDeviceInfo> result;
-    result.push_back({ -1, "Predeterminado de Windows" });
+    result.push_back({ -1, "Windows Default" });
 
     ma_context context;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return result;
@@ -158,7 +158,7 @@ void AudioCapture::initMicrophone() {
 
     int selectedIdx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
     ma_device_id* pTargetDeviceID = nullptr;
-    m_currentMicName = "Predeterminado de Windows";
+    m_currentMicName = "Windows Default";
 
     ma_device_info* pCaptureInfos = nullptr;
     ma_uint32 captureCount = 0;

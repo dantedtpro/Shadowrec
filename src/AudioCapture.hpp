@@ -29,7 +29,7 @@ private:
 
     int m_gameSampleRate = 48000;
     bool m_initialized = false;
-    std::string m_currentMicName = "Predeterminado de Windows";
+    std::string m_currentMicName = "Windows Default";
     void* m_dspPtr = nullptr;
     void* m_maContext = nullptr;
     void* m_maDevice = nullptr;

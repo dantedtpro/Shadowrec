@@ -7,71 +7,71 @@
 	"name": "GD ShadowRec",
 	"version": "v3.0.0",
 	"developer": "ShadowRec",
-	"description": "OBS + Replay Buffer integrado en GD con mezclador de pistas, noise gate y AMD AMF.",
+	"description": "OBS-style recorder & Replay Buffer integrated into GD with multi-track audio mixer, noise gate, and hardware encoding.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
 	"settings": {
 		"enabled": {
 			"type": "bool",
-			"name": "Activar ShadowRec",
+			"name": "Enable ShadowRec",
 			"default": true
 		},
 		"record-scope": {
 			"type": "string",
-			"name": "Cuando grabar",
-			"default": "Cualquier nivel",
+			"name": "Recording Scope",
+			"default": "Any Level",
 			"one-of": [
-				"Siempre en GD",
-				"Cualquier nivel",
-				"Solo Whitelist"
+				"Always in GD",
+				"Any Level",
+				"Whitelist Only"
 			]
 		},
 		"save-mode": {
 			"type": "string",
-			"name": "Guardado automatico en niveles",
-			"default": "100% o Nuevo Record",
+			"name": "Auto-Save Mode in Levels",
+			"default": "100% or New Best",
 			"one-of": [
-				"Solo 100%",
-				"100% o Nuevo Record",
-				"Todos los intentos",
-				"Solo manual / Replay Buffer"
+				"100% Only",
+				"100% or New Best",
+				"All Attempts",
+				"Manual / Replay Buffer Only"
 			]
 		},
 		"min-percent-save": {
 			"type": "int",
-			"name": "Porcentaje minimo para guardar intentos (%)",
+			"name": "Minimum Percentage to Save Attempts (%)",
 			"default": 15,
 			"min": 1,
 			"max": 99
 		},
 		"record-practice": {
 			"type": "bool",
-			"name": "Grabar tambien en Modo Practica",
+			"name": "Record in Practice Mode",
 			"default": false
 		},
 		"replay-buffer-mode": {
 			"type": "bool",
-			"name": "Modo Replay Buffer (ultimos X seg en RAM)",
+			"name": "Replay Buffer Mode (Keep Last X Sec in RAM)",
 			"default": false
 		},
 		"replay-seconds": {
 			"type": "int",
-			"name": "Replay Buffer: Tiempo maximo (segundos)",
+			"name": "Replay Buffer: Max Duration (Seconds)",
 			"default": 60,
 			"min": 10,
 			"max": 600
 		},
 		"max-ram-mb": {
 			"type": "int",
-			"name": "Uso maximo de RAM para buffers (MB)",
+			"name": "Max RAM Usage for Buffers (MB)",
 			"default": 1024,
 			"min": 256,
 			"max": 8192
 		},
 		"save-hotkey": {
 			"type": "string",
-			"name": "Tecla rapida para guardar clip / Replay",
+			"name": "Hotkey to Save Clip / Replay",
 			"default": "F9",
 			"one-of": [
 				"F6",
@@ -84,10 +84,10 @@
 		},
 		"resolution": {
 			"type": "string",
-			"name": "Resolucion de salida",
-			"default": "Nativa",
+			"name": "Output Resolution",
+			"default": "Native",
 			"one-of": [
-				"Nativa",
+				"Native",
 				"1920x1080",
 				"1280x720",
 				"854x480"
@@ -95,14 +95,14 @@
 		},
 		"fps": {
 			"type": "int",
-			"name": "FPS de grabacion",
+			"name": "Recording FPS",
 			"default": 60,
 			"min": 30,
 			"max": 144
 		},
 		"video-encoder": {
 			"type": "string",
-			"name": "Codificador de video",
+			"name": "Video Encoder",
 			"default": "h264_amf",
 			"one-of": [
 				"h264_amf",
@@ -114,24 +114,24 @@
 		},
 		"quality-preset": {
 			"type": "string",
-			"name": "Calidad de codificacion",
-			"default": "Velocidad",
+			"name": "Encoding Quality Preset",
+			"default": "Speed",
 			"one-of": [
-				"Velocidad",
-				"Balanceado",
-				"Calidad"
+				"Speed",
+				"Balanced",
+				"Quality"
 			]
 		},
 		"video-bitrate-mbps": {
 			"type": "int",
-			"name": "Bitrate de video (Mbps)",
+			"name": "Video Bitrate (Mbps)",
 			"default": 16,
 			"min": 2,
 			"max": 80
 		},
 		"container-format": {
 			"type": "string",
-			"name": "Formato de archivo",
+			"name": "Container Format",
 			"default": "mp4",
 			"one-of": [
 				"mp4",
@@ -140,16 +140,16 @@
 		},
 		"audio-tracks": {
 			"type": "string",
-			"name": "Pistas de audio",
-			"default": "2 Pistas (Juego + Mic separados)",
+			"name": "Audio Tracks",
+			"default": "2 Tracks (Game + Mic Separated)",
 			"one-of": [
-				"2 Pistas (Juego + Mic separados)",
-				"1 Pista (Mezclados)"
+				"2 Tracks (Game + Mic Separated)",
+				"1 Track (Mixed)"
 			]
 		},
 		"audio-encoder": {
 			"type": "string",
-			"name": "Codificador de audio",
+			"name": "Audio Encoder",
 			"default": "aac",
 			"one-of": [
 				"aac",
@@ -158,57 +158,57 @@
 		},
 		"audio-bitrate-kbps": {
 			"type": "int",
-			"name": "Bitrate de audio (kbps)",
+			"name": "Audio Bitrate (kbps)",
 			"default": 192,
 			"min": 96,
 			"max": 320
 		},
 		"record-mic": {
 			"type": "bool",
-			"name": "Activar entrada de microfono",
+			"name": "Enable Microphone Input",
 			"default": true
 		},
 		"mic-device-index": {
 			"type": "int",
-			"name": "Indice de microfono (-1 = Predeterminado Windows)",
+			"name": "Microphone Device Index (-1 = Windows Default)",
 			"default": -1,
 			"min": -1,
 			"max": 32
 		},
 		"mic-volume": {
 			"type": "float",
-			"name": "Volumen de microfono (0.0 a 3.0)",
+			"name": "Microphone Volume (0.0 to 3.0)",
 			"default": 1.0,
 			"min": 0.0,
 			"max": 3.0
 		},
 		"game-volume": {
 			"type": "float",
-			"name": "Volumen del juego (0.0 a 2.0)",
+			"name": "Game Volume (0.0 to 2.0)",
 			"default": 1.0,
 			"min": 0.0,
 			"max": 2.0
 		},
 		"mic-noise-gate": {
 			"type": "float",
-			"name": "Noise Gate de microfono (0.0 = desactivado)",
+			"name": "Microphone Noise Gate (0.0 = Disabled)",
 			"default": 0.01,
 			"min": 0.0,
 			"max": 0.2
 		},
 		"show-indicator": {
 			"type": "bool",
-			"name": "Mostrar punto rojo REC en esquina",
+			"name": "Show Red REC Badge in Corner",
 			"default": true
 		},
 		"ffmpeg-path": {
 			"type": "file",
-			"name": "Ruta a ffmpeg.exe",
+			"name": "Path to ffmpeg.exe",
 			"default": "ffmpeg.exe"
 		},
 		"output-dir": {
 			"type": "folder",
-			"name": "Carpeta donde guarda los videos",
+			"name": "Output Videos Folder",
 			"default": ""
 		}
 	}

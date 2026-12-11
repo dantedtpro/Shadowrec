@@ -26,8 +26,8 @@ static int getVirtualKeyFromSetting() {
 static bool shouldRecordLevel(GJGameLevel* level) {
     if (!Mod::get()->getSettingValue<bool>("enabled")) return false;
     auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-    if (scope == "Siempre en GD" || scope == "Cualquier nivel") return true;
-    if (scope == "Solo Whitelist") return WhitelistManager::isWhitelisted(level);
+    if (scope == "Always in GD" || scope == "Any Level") return true;
+    if (scope == "Whitelist Only") return WhitelistManager::isWhitelisted(level);
     return false;
 }
 
@@ -65,7 +65,7 @@ class $modify(ShadowMenuLayer, MenuLayer) {
         AudioCapture::get().init();
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (Mod::get()->getSettingValue<bool>("enabled") && scope == "Siempre en GD" && !RecorderManager::get().isActive()) {
+        if (Mod::get()->getSettingValue<bool>("enabled") && scope == "Always in GD" && !RecorderManager::get().isActive()) {
             auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
             VideoCapture::get().reset();
             RecorderManager::get().startSession("GD_FullSession", static_cast<int>(sz.width), static_cast<int>(sz.height));
@@ -108,7 +108,7 @@ class $modify(ShadowLevelInfoLayer, LevelInfoLayer) {
             spr->setScale(0.55f);
             m_fields->m_wlBtn->setNormalImage(spr);
         }
-        Notification::create(nowInList ? "Agregado a Whitelist" : "Quitado de Whitelist", nowInList ? NotificationIcon::Success : NotificationIcon::Info)->show();
+        Notification::create(nowInList ? "Added to Whitelist" : "Removed from Whitelist", nowInList ? NotificationIcon::Success : NotificationIcon::Info)->show();
     }
 };
 
@@ -121,7 +121,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         m_fields->m_bestBeforeAttempt = level->m_normalPercent;
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (scope != "Siempre en GD") {
+        if (scope != "Always in GD") {
             if (shouldRecordLevel(level)) {
                 auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
                 VideoCapture::get().reset();
@@ -148,7 +148,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         bool isReplay = RecorderManager::get().isReplayBufferMode();
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
 
-        if (scope != "Siempre en GD" && !isReplay) {
+        if (scope != "Always in GD" && !isReplay) {
             if (RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
                 int currentPct = this->getCurrentPercentInt();
                 int minPct = static_cast<int>(Mod::get()->getSettingValue<int64_t>("min-percent-save"));
@@ -158,8 +158,8 @@ class $modify(ShadowPlayLayer, PlayLayer) {
                 if (isNewBest) m_fields->m_bestBeforeAttempt = currentPct;
 
                 bool shouldKeep = false;
-                if (saveMode == "Todos los intentos" && currentPct >= minPct) shouldKeep = true;
-                else if (saveMode == "100% o Nuevo Record" && isNewBest && currentPct >= minPct) shouldKeep = true;
+                if (saveMode == "All Attempts" && currentPct >= minPct) shouldKeep = true;
+                else if (saveMode == "100% or New Best" && isNewBest && currentPct >= minPct) shouldKeep = true;
 
                 RecorderManager::get().stopSession(shouldKeep, std::to_string(currentPct) + "%");
             } else {
@@ -169,7 +169,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
 
         PlayLayer::resetLevel();
 
-        if (scope != "Siempre en GD" && !isReplay && (!m_isPracticeMode || allowPractice) && shouldRecordLevel(m_level)) {
+        if (scope != "Always in GD" && !isReplay && (!m_isPracticeMode || allowPractice) && shouldRecordLevel(m_level)) {
             auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
             VideoCapture::get().reset();
             RecorderManager::get().startSession(m_level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height));
@@ -184,15 +184,15 @@ class $modify(ShadowPlayLayer, PlayLayer) {
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
-        if (saveMode == "Solo manual / Replay Buffer") return;
+        if (saveMode == "Manual / Replay Buffer Only") return;
 
         if (RecorderManager::get().isReplayBufferMode()) RecorderManager::get().saveReplayBuffer("100%");
-        else if (scope != "Siempre en GD") RecorderManager::get().stopSession(true, "100%");
+        else if (scope != "Always in GD") RecorderManager::get().stopSession(true, "100%");
     }
 
     void onQuit() {
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (scope != "Siempre en GD" && RecorderManager::get().isActive()) RecorderManager::get().stopSession(false);
+        if (scope != "Always in GD" && RecorderManager::get().isActive()) RecorderManager::get().stopSession(false);
         PlayLayer::onQuit();
     }
 };

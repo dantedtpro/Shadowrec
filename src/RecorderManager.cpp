@@ -56,21 +56,21 @@ std::string RecorderManager::buildFFmpegCommand(
 
     std::string vArgs;
     if (vEncoder == "h264_amf" || vEncoder == "hevc_amf") {
-        std::string amfQ = (quality == "Calidad") ? "quality" : ((quality == "Balanceado") ? "balanced" : "speed");
+        std::string amfQ = (quality == "Quality") ? "quality" : ((quality == "Balanced") ? "balanced" : "speed");
         vArgs = std::format("-c:v {} -quality {} -rc cbr -b:v {}M -pix_fmt yuv420p", vEncoder, amfQ, videoBitrate);
     } else if (vEncoder == "h264_nvenc") {
-        std::string nvP = (quality == "Calidad") ? "p6" : ((quality == "Balanceado") ? "p4" : "p1");
+        std::string nvP = (quality == "Quality") ? "p6" : ((quality == "Balanced") ? "p4" : "p1");
         vArgs = std::format("-c:v h264_nvenc -preset {} -rc cbr -b:v {}M -pix_fmt yuv420p", nvP, videoBitrate);
     } else if (vEncoder == "h264_qsv") {
-        std::string qsvP = (quality == "Calidad") ? "veryslow" : ((quality == "Balanceado") ? "medium" : "veryfast");
+        std::string qsvP = (quality == "Quality") ? "veryslow" : ((quality == "Balanced") ? "medium" : "veryfast");
         vArgs = std::format("-c:v h264_qsv -preset {} -b:v {}M -pix_fmt yuv420p", qsvP, videoBitrate);
     } else {
-        std::string x264P = (quality == "Calidad") ? "medium" : ((quality == "Balanceado") ? "veryfast" : "ultrafast");
+        std::string x264P = (quality == "Quality") ? "medium" : ((quality == "Balanced") ? "veryfast" : "ultrafast");
         vArgs = std::format("-c:v libx264 -preset {} -b:v {}M -pix_fmt yuv420p", x264P, videoBitrate);
     }
 
     std::string audioMapArgs;
-    if (tracksMode == "1 Pista (Mezclados)") {
+    if (tracksMode == "1 Track (Mixed)") {
         audioMapArgs = std::format(
             "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=first:dropout_transition=0[aout]\" "
             "-map 0:v -map \"[aout]\" -c:a {} -b:a {}k ", aEncoder, audioBitrate
@@ -78,7 +78,7 @@ std::string RecorderManager::buildFFmpegCommand(
     } else {
         audioMapArgs = std::format(
             "-map 0:v -map 1:a -map 2:a -c:a {} -b:a {}k "
-            "-metadata:s:a:0 title=\"Juego\" -metadata:s:a:1 title=\"Microfono\" ", aEncoder, audioBitrate
+            "-metadata:s:a:0 title=\"Game\" -metadata:s:a:1 title=\"Microphone\" ", aEncoder, audioBitrate
         );
     }
 
@@ -195,7 +195,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
     auto finalPath = m_tempFile.parent_path() / std::format("{}{}_{}.{}", safeName, tagPart, ts, ext);
     std::filesystem::rename(m_tempFile, finalPath, ec);
-    if (!ec) Notification::create("Video guardado: " + finalPath.filename().string(), NotificationIcon::Success)->show();
+    if (!ec) Notification::create("Video saved: " + finalPath.filename().string(), NotificationIcon::Success)->show();
 }
 
 bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
@@ -234,7 +234,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         tV.join(); tG.join(); tM.join();
         WaitForSingleObject(pi.hProcess, 10000); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
         Loader::get()->queueInMainThread([finalPath]() {
-            Notification::create("Replay guardado: " + finalPath.filename().string(), NotificationIcon::Success)->show();
+            Notification::create("Replay saved: " + finalPath.filename().string(), NotificationIcon::Success)->show();
         });
     }).detach();
     return true;
