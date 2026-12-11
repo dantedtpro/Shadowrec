@@ -247,12 +247,12 @@ class $modify(ShadowPauseLayer, PauseLayer) {
         PauseLayer::customSetup();
         auto rightMenu = this->getChildByID("right-side-menu");
         if (!rightMenu) return;
-        auto spr = ButtonSprite::create("OBS", "bigFont.fnt", "GJ_button_06.png", 0.55f);
+        auto spr = ButtonSprite::create("REC", "bigFont.fnt", "GJ_button_06.png", 0.55f);
         spr->setScale(0.65f);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowPauseLayer::onOpenOBS));
-        btn->setID("obs-panel-btn"_spr);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowPauseLayer::onOpenShadowRec));
+        btn->setID("shadowrec-panel-btn"_spr);
         rightMenu->addChild(btn);
         rightMenu->updateLayout();
     }
-    void onOpenOBS(CCObject*) { ShadowRecPopup::create()->show(); }
+    void onOpenShadowRec(CCObject*) { ShadowRecPopup::create()->show(); }
 };

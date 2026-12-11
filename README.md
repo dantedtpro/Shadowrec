@@ -1,6 +1,6 @@
 # GD ShadowRec
 
-**GD ShadowRec** is an OBS-style screen recorder and ShadowPlay-inspired Replay Buffer built natively into Geometry Dash for Windows (Geode SDK v6.1.0 / GD 2.2091). Designed for zero-overhead gameplay capture, it captures OpenGL frames asynchronously and feeds raw video and multi-track audio directly into FFmpeg via Windows Named Pipes without creating intermediate temporary video files on disk during Replay Buffer mode.
+**GD ShadowRec** is an integrated screen recorder and Replay Buffer built natively into Geometry Dash for Windows (Geode SDK v6.1.0 / GD 2.2091). Designed for zero-overhead gameplay capture, it captures OpenGL frames asynchronously and feeds raw video and multi-track audio directly into FFmpeg via Windows Named Pipes without creating intermediate temporary video files on disk during Replay Buffer mode.
 
 ## Key Features
 
@@ -17,7 +17,7 @@
 * **2-Track Export:** Writes Game Audio (`Track 1: Game`) and Microphone Audio (`Track 2: Microphone`) as separate, labeled streams inside `.mp4` or `.mkv` containers, or mixes them into a single track on the fly.
 
 ### In-Game Studio UI, Custom Keybind Recorder & Contextual Help
-* **Bilingual Interface (English / Español):** Switch between English and Spanish instantly from the OBS Studio panel or Geode mod settings.
+* **Bilingual Interface (English / Español):** Switch between English and Spanish instantly from the ShadowRec Studio panel or Geode mod settings.
 * **Interactive Keybind Recorder:** Record custom key combinations (e.g., `Ctrl+Shift+R`, `Alt+F9`, `F9`) directly inside the mod UI for both **Save Clip / Replay** and **Start / Stop Recording**.
 * **Contextual `?` Help Popups:** Built-in `?` info buttons next to advanced options explain what each feature does and provide recommended/standard values.
 * **Smart Level Lifecycle & Whitelist Controls:** Configure auto-start on level entry, save-on-level-exit, and per-level whitelist toggles (`REC: ON/OFF`) directly from any level's info page.

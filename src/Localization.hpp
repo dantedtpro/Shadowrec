@@ -22,7 +22,7 @@ public:
         bool es = isSpanish();
 
         // General / Status
-        if (key == "title") return es ? "GD ShadowRec - Estudio OBS" : "GD ShadowRec - OBS Studio";
+        if (key == "title") return es ? "GD ShadowRec - Estudio" : "GD ShadowRec - Studio";
         if (key == "status_idle") return es ? "ESTADO: INACTIVO  •  LISTO PARA GRABAR" : "STATUS: IDLE  •  READY TO RECORD";
         if (key == "status_rec") return es ? "● EN VIVO: GRABANDO VIDEO Y 2 PISTAS" : "● LIVE: RECORDING VIDEO & 2 TRACKS";
         if (key == "lang_btn") return es ? "ESPAÑOL" : "ENGLISH";

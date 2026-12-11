@@ -7,7 +7,7 @@
 	"name": "GD ShadowRec",
 	"version": "v4.0.0",
 	"developer": "ShadowRec",
-	"description": "OBS-style recorder & Replay Buffer integrated into GD with multi-track audio mixer, noise gate, custom keybinds, and hardware encoding.",
+	"description": "Integrated screen recorder & Replay Buffer for GD with multi-track audio mixer, noise gate, custom keybinds, and hardware encoding.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
