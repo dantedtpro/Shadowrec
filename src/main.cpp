@@ -10,20 +10,12 @@
 #include "AudioCapture.hpp"
 #include "WhitelistManager.hpp"
 #include "ShadowRecPopup.hpp"
+#include "KeybindUtils.hpp"
+#include "Localization.hpp"
 
 using namespace geode::prelude;
 
-static int getVirtualKeyFromSetting() {
-    auto key = Mod::get()->getSettingValue<std::string>("save-hotkey");
-    if (key == "F6") return VK_F6;
-    if (key == "F7") return VK_F7;
-    if (key == "F8") return VK_F8;
-    if (key == "F10") return VK_F10;
-    if (key == "F11") return VK_F11;
-    return VK_F9;
-}
-
-static bool shouldRecordLevel(GJGameLevel* level) {
+static bool isLevelEligibleByScope(GJGameLevel* level) {
     if (!Mod::get()->getSettingValue<bool>("enabled")) return false;
     auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
     if (scope == "Always in GD" || scope == "Any Level") return true;
@@ -34,13 +26,18 @@ static bool shouldRecordLevel(GJGameLevel* level) {
 class $modify(ShadowDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
-        static bool wasPressed = false;
-        bool isPressed = (GetAsyncKeyState(getVirtualKeyFromSetting()) & 0x8000) != 0;
-        if (isPressed && !wasPressed) {
+        if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+
+        // 1. Save Clip / Replay Combination
+        static bool wasSavePressed = false;
+        auto saveKb = KeybindUtils::parseCombo(Mod::get()->getSettingValue<std::string>("save-hotkey-combo"));
+        bool isSavePressed = KeybindUtils::isComboPressed(saveKb);
+        if (isSavePressed && !wasSavePressed) {
             auto& rec = RecorderManager::get();
             if (rec.isActive()) {
-                if (rec.isReplayBufferMode()) rec.saveReplayBuffer("Replay");
-                else {
+                if (rec.isReplayBufferMode()) {
+                    rec.saveReplayBuffer("Replay");
+                } else {
                     rec.stopSession(true, "Clip");
                     auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
                     VideoCapture::get().reset();
@@ -48,7 +45,26 @@ class $modify(ShadowDirector, CCDirector) {
                 }
             }
         }
-        wasPressed = isPressed;
+        wasSavePressed = isSavePressed;
+
+        // 2. Toggle Start / Stop Recording Combination
+        static bool wasTogglePressed = false;
+        auto toggleKb = KeybindUtils::parseCombo(Mod::get()->getSettingValue<std::string>("toggle-rec-hotkey-combo"));
+        bool isTogglePressed = KeybindUtils::isComboPressed(toggleKb);
+        if (isTogglePressed && !wasTogglePressed) {
+            auto& rec = RecorderManager::get();
+            if (rec.isActive()) {
+                rec.stopSession(true, "Manual");
+                Notification::create(Localization::tr("rec_stopped"), NotificationIcon::Info)->show();
+            } else {
+                auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
+                VideoCapture::get().reset();
+                if (rec.startSession("GD_Manual", static_cast<int>(sz.width), static_cast<int>(sz.height))) {
+                    Notification::create(Localization::tr("rec_started"), NotificationIcon::Success)->show();
+                }
+            }
+        }
+        wasTogglePressed = isTogglePressed;
     }
 };
 
@@ -108,12 +124,18 @@ class $modify(ShadowLevelInfoLayer, LevelInfoLayer) {
             spr->setScale(0.55f);
             m_fields->m_wlBtn->setNormalImage(spr);
         }
-        Notification::create(nowInList ? "Added to Whitelist" : "Removed from Whitelist", nowInList ? NotificationIcon::Success : NotificationIcon::Info)->show();
+        Notification::create(
+            Localization::tr(nowInList ? "wl_added" : "wl_removed"),
+            nowInList ? NotificationIcon::Success : NotificationIcon::Info
+        )->show();
     }
 };
 
 class $modify(ShadowPlayLayer, PlayLayer) {
-    struct Fields { int m_bestBeforeAttempt = 0; };
+    struct Fields {
+        int m_bestBeforeAttempt = 0;
+        bool m_startedByLevelEntry = false;
+    };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
@@ -121,19 +143,24 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         m_fields->m_bestBeforeAttempt = level->m_normalPercent;
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (scope != "Always in GD") {
-            if (shouldRecordLevel(level)) {
+        bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");
+
+        // Only start a new level recording if none is currently active and auto-record-on-enter is enabled
+        if (scope != "Always in GD" && autoEnter && !RecorderManager::get().isActive()) {
+            if (isLevelEligibleByScope(level)) {
                 auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
                 VideoCapture::get().reset();
-                RecorderManager::get().startSession(level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height));
-            } else {
-                RecorderManager::get().stopSession(false);
+                if (RecorderManager::get().startSession(level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height))) {
+                    m_fields->m_startedByLevelEntry = true;
+                }
             }
         }
 
         if (Mod::get()->getSettingValue<bool>("show-indicator") && RecorderManager::get().isActive()) {
             auto badge = CCLabelBMFont::create("● REC", "bigFont.fnt");
-            badge->setScale(0.35f); badge->setColor({ 255, 60, 60 }); badge->setOpacity(185);
+            badge->setScale(0.35f);
+            badge->setColor({ 255, 60, 60 });
+            badge->setOpacity(185);
             badge->setAnchorPoint({ 0.f, 1.f });
             auto winSize = CCDirector::sharedDirector()->getWinSize();
             badge->setPosition({ 8.f, winSize.height - 6.f });
@@ -147,8 +174,10 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool isReplay = RecorderManager::get().isReplayBufferMode();
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
+        bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
 
-        if (scope != "Always in GD" && !isReplay) {
+        // If Save on Exit is active and the recording was started by entering this level, keep recording continuously until exit
+        if (scope != "Always in GD" && !isReplay && !saveOnExit && m_fields->m_startedByLevelEntry) {
             if (RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
                 int currentPct = this->getCurrentPercentInt();
                 int minPct = static_cast<int>(Mod::get()->getSettingValue<int64_t>("min-percent-save"));
@@ -162,17 +191,24 @@ class $modify(ShadowPlayLayer, PlayLayer) {
                 else if (saveMode == "100% or New Best" && isNewBest && currentPct >= minPct) shouldKeep = true;
 
                 RecorderManager::get().stopSession(shouldKeep, std::to_string(currentPct) + "%");
+                m_fields->m_startedByLevelEntry = false;
             } else {
                 RecorderManager::get().stopSession(false);
+                m_fields->m_startedByLevelEntry = false;
             }
         }
 
         PlayLayer::resetLevel();
 
-        if (scope != "Always in GD" && !isReplay && (!m_isPracticeMode || allowPractice) && shouldRecordLevel(m_level)) {
-            auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
-            VideoCapture::get().reset();
-            RecorderManager::get().startSession(m_level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height));
+        bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");
+        if (scope != "Always in GD" && !isReplay && !saveOnExit && autoEnter && !RecorderManager::get().isActive()) {
+            if ((!m_isPracticeMode || allowPractice) && isLevelEligibleByScope(m_level)) {
+                auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
+                VideoCapture::get().reset();
+                if (RecorderManager::get().startSession(m_level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height))) {
+                    m_fields->m_startedByLevelEntry = true;
+                }
+            }
         }
     }
 
@@ -186,13 +222,22 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
         if (saveMode == "Manual / Replay Buffer Only") return;
 
-        if (RecorderManager::get().isReplayBufferMode()) RecorderManager::get().saveReplayBuffer("100%");
-        else if (scope != "Always in GD") RecorderManager::get().stopSession(true, "100%");
+        if (RecorderManager::get().isReplayBufferMode()) {
+            RecorderManager::get().saveReplayBuffer("100%");
+        } else if (scope != "Always in GD" && m_fields->m_startedByLevelEntry) {
+            RecorderManager::get().stopSession(true, "100%");
+            m_fields->m_startedByLevelEntry = false;
+        }
     }
 
     void onQuit() {
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (scope != "Always in GD" && RecorderManager::get().isActive()) RecorderManager::get().stopSession(false);
+        bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
+
+        if (scope != "Always in GD" && RecorderManager::get().isActive() && m_fields->m_startedByLevelEntry) {
+            RecorderManager::get().stopSession(saveOnExit, "Exit");
+            m_fields->m_startedByLevelEntry = false;
+        }
         PlayLayer::onQuit();
     }
 };
@@ -202,10 +247,12 @@ class $modify(ShadowPauseLayer, PauseLayer) {
         PauseLayer::customSetup();
         auto rightMenu = this->getChildByID("right-side-menu");
         if (!rightMenu) return;
-        auto spr = ButtonSprite::create("OBS", "bigFont.fnt", "GJ_button_06.png", 0.55f); spr->setScale(0.65f);
+        auto spr = ButtonSprite::create("OBS", "bigFont.fnt", "GJ_button_06.png", 0.55f);
+        spr->setScale(0.65f);
         auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowPauseLayer::onOpenOBS));
         btn->setID("obs-panel-btn"_spr);
-        rightMenu->addChild(btn); rightMenu->updateLayout();
+        rightMenu->addChild(btn);
+        rightMenu->updateLayout();
     }
     void onOpenOBS(CCObject*) { ShadowRecPopup::create()->show(); }
 };

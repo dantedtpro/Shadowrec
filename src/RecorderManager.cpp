@@ -1,5 +1,6 @@
 #include "RecorderManager.hpp"
 #include "AudioCapture.hpp"
+#include "Localization.hpp"
 #include <format>
 #include <algorithm>
 
@@ -14,7 +15,7 @@ RecorderManager::~RecorderManager() { stopSession(false); }
 
 static std::string sanitizeFilename(std::string name) {
     for (char& c : name) {
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+        if (c == '/' || c == '\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
     }
     return name.empty() ? "GD_Clip" : name;
 }
@@ -72,31 +73,31 @@ std::string RecorderManager::buildFFmpegCommand(
     std::string audioMapArgs;
     if (tracksMode == "1 Track (Mixed)") {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=first:dropout_transition=0[aout]\" "
-            "-map 0:v -map \"[aout]\" -c:a {} -b:a {}k ", aEncoder, audioBitrate
+            "-filter_complex "[1:a][2:a]amix=inputs=2:duration=first:dropout_transition=0[aout]" "
+            "-map 0:v -map "[aout]" -c:a {} -b:a {}k ", aEncoder, audioBitrate
         );
     } else {
         audioMapArgs = std::format(
             "-map 0:v -map 1:a -map 2:a -c:a {} -b:a {}k "
-            "-metadata:s:a:0 title=\"Game\" -metadata:s:a:1 title=\"Microphone\" ", aEncoder, audioBitrate
+            "-metadata:s:a:0 title="Game" -metadata:s:a:1 title="Microphone" ", aEncoder, audioBitrate
         );
     }
 
     std::string containerArgs = (container == "mp4") ? "-movflags +frag_keyframe+empty_moov+default_base_moof " : "";
 
     return std::format(
-        "\"{}\" -y -loglevel error -f rawvideo -pix_fmt rgba -s {}x{} -r {} -i {} "
+        ""{}" -y -loglevel error -f rawvideo -pix_fmt rgba -s {}x{} -r {} -i {} "
         "-f f32le -ar {} -ac 2 -i {} -f f32le -ar 48000 -ac 1 -i {} "
-        "-vf \"{}\" {} {} {} \"{}\"",
+        "-vf "{}" {} {} {} "{}"",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
         gameSampleRate, pipeGame, pipeMic, vfFilter, vArgs, audioMapArgs, containerArgs, outFile.string()
     );
 }
 
 bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile, bool asyncPipes) {
-    const char* pipeVidName = R"(\\.\pipe\gd_shadowrec_video)";
-    const char* pipeGameName = R"(\\.\pipe\gd_shadowrec_game)";
-    const char* pipeMicName = R"(\\.\pipe\gd_shadowrec_mic)";
+    const char* pipeVidName = R"(\.\pipe\gd_shadowrec_video)";
+    const char* pipeGameName = R"(\.\pipe\gd_shadowrec_game)";
+    const char* pipeMicName = R"(\.\pipe\gd_shadowrec_mic)";
     DWORD frameBytes = static_cast<DWORD>(m_srcWidth * m_srcHeight * 4);
 
     m_hPipeVideo = CreateNamedPipeA(pipeVidName, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, frameBytes * 3, 0, 0, nullptr);
@@ -195,7 +196,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
     auto finalPath = m_tempFile.parent_path() / std::format("{}{}_{}.{}", safeName, tagPart, ts, ext);
     std::filesystem::rename(m_tempFile, finalPath, ec);
-    if (!ec) Notification::create("Video saved: " + finalPath.filename().string(), NotificationIcon::Success)->show();
+    if (!ec) Notification::create(Localization::tr("video_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
 }
 
 bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
@@ -210,13 +211,13 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
     auto ts = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::string ext = Mod::get()->getSettingValue<std::string>("container-format");
     auto finalPath = getResolvedOutputDir() / std::format("{}_{}_{}.{}", sanitizeFilename(m_currentSessionName), sanitizeFilename(customTag), ts, ext);
-    std::string cmd = buildFFmpegCommand(finalPath, R"(\\.\pipe\gd_shadowrec_video)", R"(\\.\pipe\gd_shadowrec_game)", R"(\\.\pipe\gd_shadowrec_mic)");
+    std::string cmd = buildFFmpegCommand(finalPath, R"(\.\pipe\gd_shadowrec_video)", R"(\.\pipe\gd_shadowrec_game)", R"(\.\pipe\gd_shadowrec_mic)");
 
     std::thread([w = m_srcWidth, h = m_srcHeight, cmd = std::move(cmd), finalPath, vidSnap = std::move(vidSnap), gameSnap = std::move(gameSnap), micSnap = std::move(micSnap)]() mutable {
         DWORD frameBytes = static_cast<DWORD>(w * h * 4);
-        HANDLE pVid = CreateNamedPipeA(R"(\\.\pipe\gd_shadowrec_video)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, frameBytes * 2, 0, 0, nullptr);
-        HANDLE pGame = CreateNamedPipeA(R"(\\.\pipe\gd_shadowrec_game)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 131072, 0, 0, nullptr);
-        HANDLE pMic = CreateNamedPipeA(R"(\\.\pipe\gd_shadowrec_mic)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 131072, 0, 0, nullptr);
+        HANDLE pVid = CreateNamedPipeA(R"(\.\pipe\gd_shadowrec_video)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, frameBytes * 2, 0, 0, nullptr);
+        HANDLE pGame = CreateNamedPipeA(R"(\.\pipe\gd_shadowrec_game)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 131072, 0, 0, nullptr);
+        HANDLE pMic = CreateNamedPipeA(R"(\.\pipe\gd_shadowrec_mic)", PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 131072, 0, 0, nullptr);
         if (pVid == INVALID_HANDLE_VALUE || pGame == INVALID_HANDLE_VALUE || pMic == INVALID_HANDLE_VALUE) {
             if (pVid != INVALID_HANDLE_VALUE) CloseHandle(pVid);
             if (pGame != INVALID_HANDLE_VALUE) CloseHandle(pGame);
@@ -234,7 +235,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         tV.join(); tG.join(); tM.join();
         WaitForSingleObject(pi.hProcess, 10000); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
         Loader::get()->queueInMainThread([finalPath]() {
-            Notification::create("Replay saved: " + finalPath.filename().string(), NotificationIcon::Success)->show();
+            Notification::create(Localization::tr("replay_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
         });
     }).detach();
     return true;

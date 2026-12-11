@@ -5,6 +5,7 @@
 
 #include "AudioCapture.hpp"
 #include "RecorderManager.hpp"
+#include "Localization.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -52,7 +53,7 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
         }
     }
 
-    s_gamePeakShared.store(maxPeak);
+    s_gamePeakShared.store(std::min(1.0f, maxPeak));
     return FMOD_OK;
 }
 
@@ -68,11 +69,12 @@ static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 fra
         blockPeak = std::max(blockPeak, std::abs(in[i]));
     }
 
-    bool gateOpen = (blockPeak >= gateThreshold);
+    bool micEnabled = Mod::get()->getSettingValue<bool>("record-mic");
+    bool gateOpen = micEnabled && (blockPeak >= gateThreshold);
     s_micPeakShared.store(gateOpen ? std::min(1.0f, blockPeak * micVol) : 0.0f);
 
     auto& rec = RecorderManager::get();
-    if (!rec.isActive() || !Mod::get()->getSettingValue<bool>("record-mic")) return;
+    if (!rec.isActive() || !micEnabled) return;
 
     std::vector<float> processed(frameCount, 0.0f);
     if (gateOpen) {
@@ -122,7 +124,7 @@ void AudioCapture::initFMODTap() {
 
 std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
     std::vector<AudioDeviceInfo> result;
-    result.push_back({ -1, "Windows Default" });
+    result.push_back({ -1, Localization::tr("win_default") });
 
     ma_context context;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return result;
@@ -158,7 +160,7 @@ void AudioCapture::initMicrophone() {
 
     int selectedIdx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
     ma_device_id* pTargetDeviceID = nullptr;
-    m_currentMicName = "Windows Default";
+    m_currentMicName = Localization::tr("win_default");
 
     ma_device_info* pCaptureInfos = nullptr;
     ma_uint32 captureCount = 0;

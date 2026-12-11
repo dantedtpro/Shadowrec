@@ -5,13 +5,22 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v3.0.0",
+	"version": "v4.0.0",
 	"developer": "ShadowRec",
-	"description": "OBS-style recorder & Replay Buffer integrated into GD with multi-track audio mixer, noise gate, and hardware encoding.",
+	"description": "OBS-style recorder & Replay Buffer integrated into GD with multi-track audio mixer, noise gate, custom keybinds, and hardware encoding.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
 	"settings": {
+		"language": {
+			"type": "string",
+			"name": "Language / Idioma",
+			"default": "English",
+			"one-of": [
+				"English",
+				"Español"
+			]
+		},
 		"enabled": {
 			"type": "bool",
 			"name": "Enable ShadowRec",
@@ -27,9 +36,19 @@
 				"Whitelist Only"
 			]
 		},
+		"auto-record-on-enter": {
+			"type": "bool",
+			"name": "Auto-Start Recording When Entering Level",
+			"default": true
+		},
+		"save-on-exit": {
+			"type": "bool",
+			"name": "Save Recording When Exiting Level",
+			"default": false
+		},
 		"save-mode": {
 			"type": "string",
-			"name": "Auto-Save Mode in Levels",
+			"name": "Auto-Save Mode on Attempt End",
 			"default": "100% or New Best",
 			"one-of": [
 				"100% Only",
@@ -69,18 +88,15 @@
 			"min": 256,
 			"max": 8192
 		},
-		"save-hotkey": {
+		"save-hotkey-combo": {
 			"type": "string",
-			"name": "Hotkey to Save Clip / Replay",
-			"default": "F9",
-			"one-of": [
-				"F6",
-				"F7",
-				"F8",
-				"F9",
-				"F10",
-				"F11"
-			]
+			"name": "Save Clip / Replay Key Combination",
+			"default": "F9"
+		},
+		"toggle-rec-hotkey-combo": {
+			"type": "string",
+			"name": "Start / Stop Recording Key Combination",
+			"default": "F10"
 		},
 		"resolution": {
 			"type": "string",
@@ -98,7 +114,7 @@
 			"name": "Recording FPS",
 			"default": 60,
 			"min": 30,
-			"max": 144
+			"max": 240
 		},
 		"video-encoder": {
 			"type": "string",
@@ -177,10 +193,10 @@
 		},
 		"mic-volume": {
 			"type": "float",
-			"name": "Microphone Volume (0.0 to 3.0)",
+			"name": "Microphone Volume (0.0 to 2.0)",
 			"default": 1.0,
 			"min": 0.0,
-			"max": 3.0
+			"max": 2.0
 		},
 		"game-volume": {
 			"type": "float",

@@ -3,33 +3,73 @@
 #include <Geode/ui/GeodeUI.hpp>
 #include "AudioCapture.hpp"
 
-class ShadowRecPopup : public geode::Popup {
+class ShadowRecPopup : public geode::Popup, public TextInputDelegate {
 protected:
     bool init() override;
     void updateUI(float dt);
+    void rebuildUI();
 
+    void textChanged(CCTextInputNode* input) override;
+
+    void onToggleLanguage(cocos2d::CCObject*);
     void onPrevMic(cocos2d::CCObject*);
     void onNextMic(cocos2d::CCObject*);
+    void onToggleMicMute(cocos2d::CCObject*);
     void onGameSliderChanged(cocos2d::CCObject*);
     void onMicSliderChanged(cocos2d::CCObject*);
+    void onCycleNoiseGate(cocos2d::CCObject*);
+
     void onCycleScope(cocos2d::CCObject*);
     void onToggleReplayMode(cocos2d::CCObject*);
+    void onToggleAutoEnter(cocos2d::CCObject*);
+    void onToggleSaveExit(cocos2d::CCObject*);
+    void onClearWhitelist(cocos2d::CCObject*);
+
+    void onBindSaveHotkey(cocos2d::CCObject*);
+    void onBindRecHotkey(cocos2d::CCObject*);
+    void onCycleFPS(cocos2d::CCObject*);
+
     void onToggleManualRec(cocos2d::CCObject*);
     void onSaveClipNow(cocos2d::CCObject*);
-    void onClearWhitelist(cocos2d::CCObject*);
     void onOpenFolder(cocos2d::CCObject*);
     void onOpenSettings(cocos2d::CCObject*);
 
+    void onHelpMixer(cocos2d::CCObject*);
+    void onHelpScope(cocos2d::CCObject*);
+    void onHelpMode(cocos2d::CCObject*);
+    void onHelpLifecycle(cocos2d::CCObject*);
+    void onHelpHotkeys(cocos2d::CCObject*);
+
+    CCMenuItemSpriteExtra* createHelpButton(cocos2d::CCPoint pos, cocos2d::SEL_MenuHandler selector, cocos2d::CCMenu* menu);
+    cocos2d::extension::CCScale9Sprite* createCard(cocos2d::CCPoint center, cocos2d::CCSize size, cocos2d::ccColor3B color = { 14, 19, 30 }, GLubyte opacity = 190);
+    cocos2d::extension::CCScale9Sprite* createPill(cocos2d::CCSize size, cocos2d::ccColor3B color, GLubyte opacity = 235);
+
     cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
+    cocos2d::extension::CCScale9Sprite* m_statusBanner = nullptr;
+
     cocos2d::CCLabelBMFont* m_micLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_gameVolLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_micVolLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_micMuteLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_gateLabel = nullptr;
     cocos2d::CCLabelBMFont* m_scopeLabel = nullptr;
     cocos2d::CCLabelBMFont* m_replayLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_autoEnterLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_saveExitLabel = nullptr;
     cocos2d::CCLabelBMFont* m_wlCountLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_saveHkBtnLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_recHkBtnLabel = nullptr;
+    cocos2d::CCLabelBMFont* m_fpsBtnLabel = nullptr;
+
     cocos2d::CCLayerColor* m_micMeterFill = nullptr;
+    cocos2d::CCLayerColor* m_gameMeterFill = nullptr;
     CCMenuItemSpriteExtra* m_toggleRecBtn = nullptr;
 
+    Slider* m_gameSlider = nullptr;
+    Slider* m_micSlider = nullptr;
+    geode::TextInput* m_gameVolInput = nullptr;
+    geode::TextInput* m_micVolInput = nullptr;
+    bool m_updatingInputs = false;
+
+    int m_listeningHotkeySlot = 0; // 0 = none, 1 = save-hotkey-combo, 2 = toggle-rec-hotkey-combo
     std::vector<AudioDeviceInfo> m_mics;
     int m_micListPos = 0;
 
