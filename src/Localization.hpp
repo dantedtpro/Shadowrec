@@ -82,118 +82,80 @@ public:
         // Help Popups
         if (key == "help_mixer_title") return es ? "Ayuda: Mezclador de Audio" : "Help: Audio Mixer";
         if (key == "help_mixer_body") return es
-            ? "Controla la ganancia independiente de la Pista 1 (Juego) y la Pista 2 (Micrófono), de 0% a 200%.
+            ? R"(Controla la ganancia independiente de la Pista 1 (Juego) y la Pista 2 (Micrófono), de 0% a 200%.
 
-"
-              "• Arrastrá el slider o tocá el cuadro numérico para escribir un porcentaje exacto.
-"
-              "• Puerta de Ruido (Noise Gate): Silencia el micrófono cuando el audio está debajo del umbral.
+• Arrastrá el slider o tocá el cuadro numérico para escribir un porcentaje exacto.
+• Puerta de Ruido (Noise Gate): Silencia el micrófono cuando el audio está debajo del umbral.
 
-"
-              "Valores recomendados:
-"
-              "• Juego: 85% - 100%  |  Micrófono: 100% - 130%
-"
-              "• Puerta de Ruido: 0.01 - 0.03 (filtra clicks suaves)"
-            : "Controls independent gain for Track 1 (Game) and Track 2 (Microphone) from 0% to 200%.
+Valores recomendados:
+• Juego: 85% - 100%  |  Micrófono: 100% - 130%
+• Puerta de Ruido: 0.01 - 0.03 (filtra clicks suaves))"
+            : R"(Controls independent gain for Track 1 (Game) and Track 2 (Microphone) from 0% to 200%.
 
-"
-              "• Drag the slider or click the numeric box to type an exact percentage.
-"
-              "• Noise Gate: Mutes the mic automatically when input volume is below the threshold.
+• Drag the slider or click the numeric box to type an exact percentage.
+• Noise Gate: Mutes the mic automatically when input volume is below the threshold.
 
-"
-              "Recommended values:
-"
-              "• Game: 85% - 100%  |  Microphone: 100% - 130%
-"
-              "• Noise Gate: 0.01 - 0.03 (filters light clicks)";
+Recommended values:
+• Game: 85% - 100%  |  Microphone: 100% - 130%
+• Noise Gate: 0.01 - 0.03 (filters light clicks))";
 
         if (key == "help_scope_title") return es ? "Ayuda: Alcance de Grabación" : "Help: Recording Scope";
         if (key == "help_scope_body") return es
-            ? "Define en qué momentos el mod captura video:
+            ? R"(Define en qué momentos el mod captura video:
 
-"
-              "• Cualquier Nivel (Any Level): Graba al entrar a cualquier nivel.
-"
-              "• Solo Whitelist: Solo graba en niveles marcados con 'REC: ON' en su pantalla de info.
-"
-              "• Siempre en GD: Graba toda la sesión desde que abrís Geometry Dash.
+• Cualquier Nivel (Any Level): Graba al entrar a cualquier nivel.
+• Solo Whitelist: Solo graba en niveles marcados con 'REC: ON' en su pantalla de info.
+• Siempre en GD: Graba toda la sesión desde que abrís Geometry Dash.
 
-"
-              "Recomendado: 'Cualquier Nivel' o 'Solo Whitelist' para ahorrar disco y RAM."
-            : "Defines when the mod captures video:
+Recomendado: 'Cualquier Nivel' o 'Solo Whitelist' para ahorrar disco y RAM.)"
+            : R"(Defines when the mod captures video:
 
-"
-              "• Any Level: Records whenever you enter any level.
-"
-              "• Whitelist Only: Only records levels toggled to 'REC: ON' on their level info page.
-"
-              "• Always in GD: Records your entire Geometry Dash session continuously.
+• Any Level: Records whenever you enter any level.
+• Whitelist Only: Only records levels toggled to 'REC: ON' on their level info page.
+• Always in GD: Records your entire Geometry Dash session continuously.
 
-"
-              "Recommended: 'Any Level' or 'Whitelist Only' to save disk space and RAM.";
+Recommended: 'Any Level' or 'Whitelist Only' to save disk space and RAM.)";
 
         if (key == "help_mode_title") return es ? "Ayuda: Modo de Captura" : "Help: Capture Mode";
         if (key == "help_mode_body") return es
-            ? "• Grabación Directa: Codifica a disco en tiempo real y guarda según tus reglas (100%, New Best, al salir o manual).
-"
-              "• Replay Buffer (RAM): Mantiene los últimos X segundos en RAM sin escribir en disco hasta que tocás Guardar Clip o completás el nivel.
+            ? R"(• Grabación Directa: Codifica a disco en tiempo real y guarda según tus reglas (100%, New Best, al salir o manual).
+• Replay Buffer (RAM): Mantiene los últimos X segundos en RAM sin escribir en disco hasta que tocás Guardar Clip o completás el nivel.
 
-"
-              "Valores estándar / recomendados:
-"
-              "• Duración Replay: 45s - 90s
-"
-              "• Límite RAM: 1024 MB - 2048 MB (a 1080p 60fps)"
-            : "• Direct Recording: Encodes directly to disk in real time and keeps clips based on your rules (100%, New Best, on exit, or manual).
-"
-              "• Replay Buffer (RAM): Keeps the last X seconds in RAM with zero disk writes until you hit Save Clip or beat the level.
+Valores estándar / recomendados:
+• Duración Replay: 45s - 90s
+• Límite RAM: 1024 MB - 2048 MB (a 1080p 60fps))"
+            : R"(• Direct Recording: Encodes directly to disk in real time and keeps clips based on your rules (100%, New Best, on exit, or manual).
+• Replay Buffer (RAM): Keeps the last X seconds in RAM with zero disk writes until you hit Save Clip or beat the level.
 
-"
-              "Standard / recommended values:
-"
-              "• Replay Duration: 45s - 90s
-"
-              "• RAM Limit: 1024 MB - 2048 MB (at 1080p 60fps)";
+Standard / recommended values:
+• Replay Duration: 45s - 90s
+• RAM Limit: 1024 MB - 2048 MB (at 1080p 60fps))";
 
         if (key == "help_lifecycle_title") return es ? "Ayuda: Inicio y Salida de Nivel" : "Help: Level Entry & Exit";
         if (key == "help_lifecycle_body") return es
-            ? "• Auto-Grabar al Entrar: Inicia automáticamente la grabación al entrar a un nivel permitido (si no había una grabación activa).
-"
-              "• Guardar al Salir Nivel: Si salís del nivel manualmente (pausa -> salir), guarda el video grabado hasta ese momento en vez de descartarlo.
+            ? R"(• Auto-Grabar al Entrar: Inicia automáticamente la grabación al entrar a un nivel permitido (si no había una grabación activa).
+• Guardar al Salir Nivel: Si salís del nivel manualmente (pausa -> salir), guarda el video grabado hasta ese momento en vez de descartarlo.
 
-"
-              "Recomendado: Activar 'Auto-Grabar al Entrar'; usar 'Guardar al Salir' para sesiones largas o showcases."
-            : "• Auto-Rec on Enter: Automatically starts recording when entering an eligible level (if no recording is already active).
-"
-              "• Save on Level Exit: When exiting a level manually, saves the recorded footage up to that point instead of discarding it.
+Recomendado: Activar 'Auto-Grabar al Entrar'; usar 'Guardar al Salir' para sesiones largas o showcases.)"
+            : R"(• Auto-Rec on Enter: Automatically starts recording when entering an eligible level (if no recording is already active).
+• Save on Level Exit: When exiting a level manually, saves the recorded footage up to that point instead of discarding it.
 
-"
-              "Recommended: Enable 'Auto-Rec on Enter'; enable 'Save on Level Exit' when recording full sessions or showcases.";
+Recommended: Enable 'Auto-Rec on Enter'; enable 'Save on Level Exit' when recording full sessions or showcases.)";
 
         if (key == "help_hotkeys_title") return es ? "Ayuda: Atajos y FPS" : "Help: Keybinds & FPS";
         if (key == "help_hotkeys_body") return es
-            ? "• Combinación de Teclas: Tocá el botón de atajo y presioná una tecla o combinación (ej: Ctrl+Shift+R, Alt+F9, F9).
-"
-              "• FPS de Grabación: Fotogramas por segundo del video final (30 a 240 FPS).
+            ? R"(• Combinación de Teclas: Tocá el botón de atajo y presioná una tecla o combinación (ej: Ctrl+Shift+R, Alt+F9, F9).
+• FPS de Grabación: Fotogramas por segundo del video final (30 a 240 FPS).
 
-"
-              "Valores estándar / recomendados:
-"
-              "• 60 FPS: Estándar para YouTube, fluido y liviano.
-"
-              "• 120 / 240 FPS: Ideal para montajes, cámara lenta o Extreme Demons (requiere más bitrate y RAM)."
-            : "• Key Combination: Click the keybind button and press any key or combo (e.g., Ctrl+Shift+R, Alt+F9, F9).
-"
-              "• Recording FPS: Output video frame rate (30 to 240 FPS).
+Valores estándar / recomendados:
+• 60 FPS: Estándar para YouTube, fluido y liviano.
+• 120 / 240 FPS: Ideal para montajes, cámara lenta o Extreme Demons (requiere más bitrate y RAM).)"
+            : R"(• Key Combination: Click the keybind button and press any key or combo (e.g., Ctrl+Shift+R, Alt+F9, F9).
+• Recording FPS: Output video frame rate (30 to 240 FPS).
 
-"
-              "Standard / recommended values:
-"
-              "• 60 FPS: Standard for YouTube, smooth and lightweight.
-"
-              "• 120 / 240 FPS: Best for edits, slow-motion, or Extreme Demons (requires higher bitrate and RAM).";
+Standard / recommended values:
+• 60 FPS: Standard for YouTube, smooth and lightweight.
+• 120 / 240 FPS: Best for edits, slow-motion, or Extreme Demons (requires higher bitrate and RAM).)";
 
         return key;
     }
