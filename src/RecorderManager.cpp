@@ -19,9 +19,16 @@ static std::string sanitizeFilename(std::string name) {
     return name.empty() ? "GD_Clip" : name;
 }
 
+static std::filesystem::path getSettingAsStdPath(std::string const& key) {
+    auto p = Mod::get()->getSettingValue<asp::fs::Path>(key);
+    return std::filesystem::path(p.string());
+}
+
 static std::filesystem::path getResolvedOutputDir() {
-    auto outDir = Mod::get()->getSettingValue<std::filesystem::path>("output-dir");
-    if (outDir.empty()) outDir = Mod::get()->getSaveDir() / "clips";
+    auto outDir = getSettingAsStdPath("output-dir");
+    if (outDir.empty()) {
+        outDir = std::filesystem::path(Mod::get()->getSaveDir().string()) / "clips";
+    }
     std::error_code ec;
     std::filesystem::create_directories(outDir, ec);
     return outDir;
@@ -31,7 +38,7 @@ std::string RecorderManager::buildFFmpegCommand(
     std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic
 ) {
     auto mod = Mod::get();
-    auto ffmpegPath = mod->getSettingValue<std::filesystem::path>("ffmpeg-path");
+    auto ffmpegPath = getSettingAsStdPath("ffmpeg-path");
     int videoBitrate = static_cast<int>(mod->getSettingValue<int64_t>("video-bitrate-mbps"));
     int audioBitrate = static_cast<int>(mod->getSettingValue<int64_t>("audio-bitrate-kbps"));
     std::string vEncoder = mod->getSettingValue<std::string>("video-encoder");

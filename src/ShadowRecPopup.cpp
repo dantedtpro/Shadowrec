@@ -242,10 +242,13 @@ void ShadowRecPopup::onClearWhitelist(CCObject*) {
 }
 
 void ShadowRecPopup::onOpenFolder(CCObject*) {
-    auto outDir = Mod::get()->getSettingValue<std::filesystem::path>("output-dir");
-    if (outDir.empty()) outDir = Mod::get()->getSaveDir() / "clips";
-    std::error_code ec; std::filesystem::create_directories(outDir, ec);
-    file::openFolder(outDir);
+    auto outPath = Mod::get()->getSettingValue<asp::fs::Path>("output-dir");
+    if (outPath.empty()) {
+        outPath = Mod::get()->getSaveDir() / "clips";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(outPath.string()), ec);
+    file::openFolder(outPath);
 }
 
 void ShadowRecPopup::onOpenSettings(CCObject*) { geode::openSettingsPopup(Mod::get()); }
