@@ -14,6 +14,7 @@ public:
     static AudioCapture& get();
 
     void init();
+    void ensureMicrophoneReady();
     void restartMicrophone();
     void shutdown();
 

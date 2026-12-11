@@ -540,6 +540,10 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     if (m_active.load()) stopSession(false);
     auto mod = Mod::get();
     if (!mod->getSettingValue<bool>("enabled")) return false;
+    AudioCapture::get().init();
+    if (mod->getSettingValue<bool>("record-mic")) {
+        AudioCapture::get().ensureMicrophoneReady();
+    }
 
     m_srcWidth = srcWidth & ~3;
     m_srcHeight = srcHeight & ~1;

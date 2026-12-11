@@ -129,17 +129,24 @@ AudioCapture& AudioCapture::get() {
 void AudioCapture::init() {
     if (m_initialized) return;
     initFMODTap();
-    initMicrophone();
     m_initialized = true;
 }
 
+void AudioCapture::ensureMicrophoneReady() {
+    if (!m_maDevice) {
+        initMicrophone();
+    }
+}
+
 void AudioCapture::initFMODTap() {
+    if (m_dspPtr) return;
     auto engine = FMODAudioEngine::sharedEngine();
     if (!engine || !engine->m_system) return;
 
     int sampleRate = 48000;
-    engine->m_system->getSoftwareFormat(&sampleRate, nullptr, nullptr);
-    m_gameSampleRate = sampleRate;
+    if (engine->m_system->getSoftwareFormat(&sampleRate, nullptr, nullptr) == FMOD_OK && sampleRate > 0) {
+        m_gameSampleRate = sampleRate;
+    }
 
     FMOD_DSP_DESCRIPTION dspDesc{};
     std::memcpy(dspDesc.name, "ShadowRecTap", sizeof("ShadowRecTap"));
@@ -152,8 +159,9 @@ void AudioCapture::initFMODTap() {
     if (engine->m_system->createDSP(&dspDesc, &dsp) == FMOD_OK && dsp) {
         FMOD::ChannelGroup* masterGroup = nullptr;
         if (engine->m_system->getMasterChannelGroup(&masterGroup) == FMOD_OK && masterGroup) {
-            masterGroup->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp);
-            m_dspPtr = dsp;
+            if (masterGroup->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp) == FMOD_OK) {
+                m_dspPtr = dsp;
+            }
         }
     }
 }
