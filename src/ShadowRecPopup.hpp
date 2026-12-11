@@ -63,6 +63,7 @@ protected:
     cocos2d::extension::CCScale9Sprite* m_ffmpegBadgePill = nullptr;
     cocos2d::CCLabelBMFont* m_ffmpegBadgeLabel = nullptr;
     bool m_lastFfmpegInstalled = false;
+    float m_ffmpegCheckTimer = 0.0f;
 
     cocos2d::CCLabelBMFont* m_micLabel = nullptr;
     cocos2d::CCLabelBMFont* m_micMuteLabel = nullptr;

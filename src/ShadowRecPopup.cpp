@@ -661,11 +661,15 @@ void ShadowRecPopup::updateUI(float) {
     }
 
     auto& rec = RecorderManager::get();
-    bool ffNow = rec.isFFmpegAvailable();
-    if (ffNow != m_lastFfmpegInstalled && m_ffmpegBadgePill && m_ffmpegBadgeLabel) {
-        m_lastFfmpegInstalled = ffNow;
-        m_ffmpegBadgePill->setColor(ffNow ? NativeTheme::PillActive : NativeTheme::PillDanger);
-        m_ffmpegBadgeLabel->setString(Localization::tr(ffNow ? "ffmpeg_installed" : "ffmpeg_not_installed").c_str());
+    m_ffmpegCheckTimer += 0.06f;
+    if (m_ffmpegCheckTimer >= 1.0f) {
+        m_ffmpegCheckTimer = 0.0f;
+        bool ffNow = rec.isFFmpegAvailable();
+        if (ffNow != m_lastFfmpegInstalled && m_ffmpegBadgePill && m_ffmpegBadgeLabel) {
+            m_lastFfmpegInstalled = ffNow;
+            m_ffmpegBadgePill->setColor(ffNow ? NativeTheme::PillActive : NativeTheme::PillDanger);
+            m_ffmpegBadgeLabel->setString(Localization::tr(ffNow ? "ffmpeg_installed" : "ffmpeg_not_installed").c_str());
+        }
     }
     bool nowActive = rec.isActive();
     if (nowActive != m_lastRecActive && m_toggleRecBtn) {

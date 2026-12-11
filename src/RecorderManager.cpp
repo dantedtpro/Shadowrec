@@ -42,7 +42,7 @@ static std::filesystem::path getSettingAsStdPath(std::string const& key) {
 
 static std::filesystem::path resolveFFmpegPath() {
     std::error_code ec;
-    auto configured = resolveFFmpegPath();
+    auto configured = getSettingAsStdPath("ffmpeg-path");
     if (!configured.empty() && configured != "ffmpeg.exe" && std::filesystem::exists(configured, ec)) {
         return configured;
     }
