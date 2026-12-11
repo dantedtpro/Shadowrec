@@ -45,6 +45,7 @@ protected:
     cocos2d::extension::CCScale9Sprite* createCard(cocos2d::CCPoint center, cocos2d::CCSize size, cocos2d::ccColor3B color = { 14, 19, 30 }, GLubyte opacity = 190);
     cocos2d::extension::CCScale9Sprite* createPill(cocos2d::CCSize size, cocos2d::ccColor3B color, GLubyte opacity = 235);
 
+    cocos2d::CCNode* m_contentContainer = nullptr;
     cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
     cocos2d::extension::CCScale9Sprite* m_statusBanner = nullptr;
 
