@@ -28,6 +28,7 @@ static bool isLevelEligibleByScope(GJGameLevel* level) {
 class $modify(ShadowDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
+        return;
         auto& cfg = SettingsCache::get();
         if (!cfg.enabled.load(std::memory_order_relaxed) || cfg.isBindingHotkey.load(std::memory_order_relaxed)) return;
 
@@ -79,7 +80,6 @@ class $modify(ShadowDirector, CCDirector) {
 
 class $modify(ShadowEGLView, CCEGLView) {
     void swapBuffers() {
-        VideoCapture::get().onSwapBuffers();
         CCEGLView::swapBuffers();
     }
 };
@@ -87,46 +87,26 @@ class $modify(ShadowEGLView, CCEGLView) {
 class $modify(ShadowMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
-        log::info("ShadowRec: MenuLayer::init reached safely");
-        SettingsCache::get().initListeners();
-
-        // Defer FMOD, mic, and GPU probe by 0.25s so MenuLayer finishes rendering first
-        this->runAction(CCSequence::create(
-            CCDelayTime::create(0.25f),
-            CCCallFunc::create(this, callfunc_selector(ShadowMenuLayer::deferredInit)),
-            nullptr
-        ));
+        log::info("ShadowRec: MenuLayer::init safe entry reached");
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
             auto spr = CircleButtonSprite::createWithSpriteFrameName("GJ_playBtn2_001.png", 1.f, CircleBaseColor::Pink, CircleBaseSize::MediumAlt);
-            auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowMenuLayer::onOpenShadowRec));
-            btn->setID("shadowrec-menu-btn"_spr);
-            bottomMenu->addChild(btn);
-            bottomMenu->updateLayout();
+            if (spr) {
+                auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowMenuLayer::onOpenShadowRec));
+                if (btn) {
+                    btn->setID("shadowrec-menu-btn"_spr);
+                    bottomMenu->addChild(btn);
+                    bottomMenu->updateLayout();
+                }
+            }
         }
         return true;
     }
-
-    void deferredInit() {
-        log::info("ShadowRec: running deferredInit");
-        AudioCapture::get().init();
-        if (Mod::get()->getSettingValue<bool>("record-mic")) {
-            AudioCapture::get().ensureMicrophoneReady();
-        }
-        RecorderManager::get().probeHardwareEncoderAsync();
-
-        auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        bool autoLaunchReplay = Mod::get()->getSettingValue<bool>("auto-replay-on-launch");
-        if (Mod::get()->getSettingValue<bool>("enabled") && (autoLaunchReplay || scope == "Always in GD") && !RecorderManager::get().isActive()) {
-            if (autoLaunchReplay) Mod::get()->setSettingValue<bool>("replay-buffer-mode", true);
-            if (auto view = CCEGLView::sharedOpenGLView()) {
-                auto sz = view->getFrameSize();
-                VideoCapture::get().reset();
-                RecorderManager::get().startSession(autoLaunchReplay ? "GD_Replay" : "GD_FullSession", static_cast<int>(sz.width), static_cast<int>(sz.height));
-            }
+    void onOpenShadowRec(CCObject*) {
+        if (auto popup = ShadowRecPopup::create()) {
+            popup->show();
         }
     }
-    void onOpenShadowRec(CCObject*) { ShadowRecPopup::create()->show(); }
 };
 
 class $modify(ShadowLevelInfoLayer, LevelInfoLayer) {
