@@ -80,7 +80,7 @@ static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 fra
 
     bool micEnabled = cfg.recordMic.load(std::memory_order_relaxed);
 
-    // Smooth OBS-style Noise Gate: 250ms hold + gentle release fade (zero clicks or chopped word endings)
+    // Smooth smooth Noise Gate: 250ms hold + gentle release fade (zero clicks or chopped word endings)
     thread_local int holdFramesLeft = 0;
     thread_local float gateGain = 0.0f;
     constexpr int kHoldFrames = 12000; // 250 ms @ 48 kHz
@@ -170,14 +170,17 @@ std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
     std::vector<AudioDeviceInfo> result;
     result.push_back({ -1, Localization::tr("win_default") });
 
-    ma_context context;
+    ma_context context{};
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return result;
 
     ma_device_info* pCaptureInfos = nullptr;
     ma_uint32 captureCount = 0;
-    if (ma_context_get_devices(&context, nullptr, nullptr, &pCaptureInfos, &captureCount) == MA_SUCCESS) {
+    if (ma_context_get_devices(&context, nullptr, nullptr, &pCaptureInfos, &captureCount) == MA_SUCCESS && pCaptureInfos && captureCount > 0) {
         for (ma_uint32 i = 0; i < captureCount; ++i) {
-            result.push_back({ static_cast<int>(i), std::string(pCaptureInfos[i].name) });
+            std::string devName(pCaptureInfos[i].name);
+            if (!devName.empty()) {
+                result.push_back({ static_cast<int>(i), devName });
+            }
         }
     }
     ma_context_uninit(&context);

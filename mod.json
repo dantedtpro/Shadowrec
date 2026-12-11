@@ -7,7 +7,7 @@
 	"name": "GD ShadowRec",
 	"version": "v1.0.0-beta.1",
 	"developer": "ShadowRec",
-	"description": "Ultra-lightweight GPU NV12 screen recorder & OBS-style Replay Buffer for GD with 2-track audio mixer, noise gate, custom keybinds, and StartPos/New Best auto-saving.",
+	"description": "Ultra-lightweight GPU NV12 screen recorder & smooth Replay Buffer for GD with 2-track audio mixer, noise gate, custom keybinds, and StartPos/New Best auto-saving.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
@@ -44,7 +44,7 @@
 		},
 		"replay-buffer-mode": {
 			"type": "bool",
-			"name": "Replay Buffer Mode (OBS-Style RAM)",
+			"name": "Replay Buffer Mode (smooth RAM)",
 			"description": "Keeps the last X seconds compressed in RAM (~40 MB) with zero disk writes until you save a clip.\nRecommended: ON.",
 			"default": true
 		},

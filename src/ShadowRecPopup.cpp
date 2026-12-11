@@ -64,16 +64,17 @@ CCMenuItemSpriteExtra* ShadowRecPopup::createHelpButton(CCPoint pos, SEL_MenuHan
 
 bool ShadowRecPopup::init() {
     if (!Popup::init(484.f, 326.f, "GJ_square02.png")) return false;
-    this->setTitle(Localization::tr("title"));
+    if (!m_mainLayer) return false;
+    this->setTitle(Localization::tr("title").c_str());
 
     m_contentContainer = CCNode::create();
+    if (!m_contentContainer) return false;
     m_contentContainer->setContentSize(m_mainLayer->getContentSize());
     m_contentContainer->setPosition({ 0.f, 0.f });
     m_mainLayer->addChild(m_contentContainer, 5);
 
     rebuildUI();
     this->schedule(schedule_selector(ShadowRecPopup::updateUI), 0.06f);
-    RecorderManager::get().promptDownloadFFmpegIfMissing();
     return true;
 }
 
@@ -165,6 +166,9 @@ void ShadowRecPopup::rebuildUI() {
     m_contentContainer->addChild(micBox, 3);
 
     m_mics = AudioCapture::get().getAvailableMicrophones();
+    if (m_mics.empty()) {
+        m_mics.push_back({ -1, Localization::tr("win_default") });
+    }
     int currentIdx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
     m_micListPos = 0;
     for (size_t i = 0; i < m_mics.size(); ++i) {
@@ -665,8 +669,10 @@ void ShadowRecPopup::updateUI(float) {
 
     if (nextStatus != m_lastStatusText) {
         m_lastStatusText = nextStatus;
-        m_statusLabel->setString(nextStatus.c_str());
-        m_statusLabel->setColor(nextTextColor);
+        if (m_statusLabel) {
+            m_statusLabel->setString(nextStatus.c_str());
+            m_statusLabel->setColor(nextTextColor);
+        }
         if (m_statusBanner) m_statusBanner->setColor(nextBannerColor);
     }
 }
