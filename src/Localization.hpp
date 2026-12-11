@@ -169,6 +169,9 @@ public:
         if (key == "dl_ffmpeg_done") return es ? "FFmpeg instalado! Ya podes grabar." : "FFmpeg installed! Ready to record.";
         if (key == "dl_ffmpeg_fail") return es ? "Error al descargar FFmpeg. Verifica tu internet." : "FFmpeg download failed. Check your internet.";
         if (key == "status_dl_ffmpeg") return es ? "DESCARGANDO FFMPEG... (15-30s)" : "DOWNLOADING FFMPEG... (15-30s)";
+        if (key == "ffmpeg_status_lbl") return es ? "Estado de FFmpeg:" : "FFmpeg Status:";
+        if (key == "ffmpeg_installed") return es ? "Instalado" : "Installed";
+        if (key == "ffmpeg_not_installed") return es ? "No instalado" : "Not installed";
 
         if (key == "guide_btn") return es ? "Guia" : "Guide";
         if (key == "guide_title") return es ? "Guia Rapida - GD ShadowRec" : "Quick Guide - GD ShadowRec";

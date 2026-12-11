@@ -304,8 +304,7 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
     pglGenBuffers(kNumPBOs, m_pbos);
 
     // Attempt Persistent Coherent Mapped PBOs (ZERO glMapBuffer/glUnmapBuffer & ZERO render-thread memcpy!)
-    bool persistentSupported = (pglBufferStorage != nullptr && pglMapBufferRange != nullptr &&
-                                pglFenceSync != nullptr && pglClientWaitSync != nullptr && pglDeleteSync != nullptr);
+    bool persistentSupported = false;
     m_usePersistent = persistentSupported;
 
     if (m_usePersistent) {

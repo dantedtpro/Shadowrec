@@ -60,6 +60,9 @@ protected:
     cocos2d::CCNode* m_contentContainer = nullptr;
     cocos2d::CCLabelBMFont* m_statusLabel = nullptr;
     cocos2d::extension::CCScale9Sprite* m_statusBanner = nullptr;
+    cocos2d::extension::CCScale9Sprite* m_ffmpegBadgePill = nullptr;
+    cocos2d::CCLabelBMFont* m_ffmpegBadgeLabel = nullptr;
+    bool m_lastFfmpegInstalled = false;
 
     cocos2d::CCLabelBMFont* m_micLabel = nullptr;
     cocos2d::CCLabelBMFont* m_micMuteLabel = nullptr;

@@ -28,7 +28,6 @@ static bool isLevelEligibleByScope(GJGameLevel* level) {
 class $modify(ShadowDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
-        return;
         auto& cfg = SettingsCache::get();
         if (!cfg.enabled.load(std::memory_order_relaxed) || cfg.isBindingHotkey.load(std::memory_order_relaxed)) return;
 
@@ -80,6 +79,7 @@ class $modify(ShadowDirector, CCDirector) {
 
 class $modify(ShadowEGLView, CCEGLView) {
     void swapBuffers() {
+        VideoCapture::get().onSwapBuffers();
         CCEGLView::swapBuffers();
     }
 };

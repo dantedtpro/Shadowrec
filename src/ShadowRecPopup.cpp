@@ -13,16 +13,17 @@
 using namespace geode::prelude;
 
 namespace NativeTheme {
-    // Clean GD-Native Palette (matching classic Geode/GD dark translucent cards on GJ_square02)
-    constexpr ccColor3B CardDark      = { 0, 0, 0 };       // Used with opacity 95-135
-    constexpr ccColor3B PillNeutral   = { 24, 34, 54 };
-    constexpr ccColor3B PillActive    = { 40, 145, 70 };   // Classic GD Green
-    constexpr ccColor3B PillDanger    = { 175, 52, 52 };   // Classic GD Red
-    constexpr ccColor3B PillBlue      = { 38, 98, 168 };   // Classic GD Blue
-    constexpr ccColor3B TextWhite     = { 255, 255, 255 };
-    constexpr ccColor3B TextSoft      = { 210, 220, 235 };
-    constexpr ccColor3B TextGold      = { 255, 220, 90 };
-    constexpr ccColor3B TextCyan      = { 130, 225, 255 };
+    // Cohesive Studio Dark-Slate Palette
+    constexpr ccColor3B CardDark      = { 14, 18, 28 };
+    constexpr ccColor3B CardInner     = { 22, 28, 42 };
+    constexpr ccColor3B PillNeutral   = { 34, 43, 62 };
+    constexpr ccColor3B PillActive    = { 36, 164, 88 };   // Emerald Green (Installed / ON)
+    constexpr ccColor3B PillDanger    = { 196, 54, 54 };   // Crimson Red (Not Installed / Stop)
+    constexpr ccColor3B PillBlue      = { 44, 114, 192 };  // Studio Blue
+    constexpr ccColor3B TextWhite     = { 244, 247, 252 };
+    constexpr ccColor3B TextSoft      = { 184, 198, 220 };
+    constexpr ccColor3B TextGold      = { 255, 214, 102 };
+    constexpr ccColor3B TextCyan      = { 136, 218, 255 };
 }
 
 ShadowRecPopup* ShadowRecPopup::create() {
@@ -139,19 +140,42 @@ void ShadowRecPopup::rebuildUI() {
     langBtn->setPosition({ winSize.width - 46.f, winSize.height - 19.f });
     menu->addChild(langBtn);
 
-    // ================= TOP STATUS BAR =================
-    m_statusBanner = createCard({ cx, winSize.height - 47.f }, { 454.f, 22.f }, NativeTheme::CardDark, 120);
+    // ================= TOP STATUS BAR (Rec Status + FFmpeg Status Badge) =================
+    m_statusBanner = createCard({ cx, winSize.height - 47.f }, { 454.f, 24.f }, NativeTheme::CardInner, 220);
     m_contentContainer->addChild(m_statusBanner, 2);
 
     m_statusLabel = CCLabelBMFont::create(Localization::tr("status_idle").c_str(), "bigFont.fnt");
-    m_statusLabel->setScale(0.28f);
+    m_statusLabel->setScale(0.24f);
+    m_statusLabel->setAnchorPoint({ 0.f, 0.5f });
     m_statusLabel->setColor(NativeTheme::TextWhite);
-    m_statusLabel->setPosition({ cx, winSize.height - 47.f });
+    m_statusLabel->setPosition({ 24.f, winSize.height - 47.f });
     m_contentContainer->addChild(m_statusLabel, 5);
+
+    auto ffTitleLbl = CCLabelBMFont::create(Localization::tr("ffmpeg_status_lbl").c_str(), "bigFont.fnt");
+    ffTitleLbl->setScale(0.21f);
+    ffTitleLbl->setAnchorPoint({ 1.f, 0.5f });
+    ffTitleLbl->setColor(NativeTheme::TextSoft);
+    ffTitleLbl->setPosition({ winSize.width - 102.f, winSize.height - 47.f });
+    m_contentContainer->addChild(ffTitleLbl, 5);
+
+    bool ffOk = RecorderManager::get().isFFmpegAvailable();
+    m_lastFfmpegInstalled = ffOk;
+    m_ffmpegBadgePill = createPill({ 76.f, 15.f }, ffOk ? NativeTheme::PillActive : NativeTheme::PillDanger, 245);
+    m_ffmpegBadgePill->setPosition({ winSize.width - 60.f, winSize.height - 47.f });
+    m_contentContainer->addChild(m_ffmpegBadgePill, 5);
+
+    m_ffmpegBadgeLabel = CCLabelBMFont::create(
+        Localization::tr(ffOk ? "ffmpeg_installed" : "ffmpeg_not_installed").c_str(),
+        "bigFont.fnt"
+    );
+    m_ffmpegBadgeLabel->setScale(0.20f / 0.35f);
+    m_ffmpegBadgeLabel->setColor(NativeTheme::TextWhite);
+    m_ffmpegBadgeLabel->setPosition(m_ffmpegBadgePill->getContentSize() / 2.f);
+    m_ffmpegBadgePill->addChild(m_ffmpegBadgeLabel);
 
     // ================= LEFT CARD: AUDIO MIXER =================
     float leftCx = 126.f;
-    auto leftCard = createCard({ leftCx, 152.f }, { 222.f, 202.f }, NativeTheme::CardDark, 105);
+    auto leftCard = createCard({ leftCx, 152.f }, { 222.f, 202.f }, NativeTheme::CardDark, 195);
     m_contentContainer->addChild(leftCard, 2);
 
     auto mixerTitle = CCLabelBMFont::create(Localization::tr("audio_mixer").c_str(), "goldFont.fnt");
@@ -162,7 +186,7 @@ void ShadowRecPopup::rebuildUI() {
     createHelpButton({ 225.f, 241.f }, menu_selector(ShadowRecPopup::onHelpMixer), menu);
 
     // Microphone Device Selector
-    auto micBox = createCard({ leftCx, 217.f }, { 206.f, 20.f }, NativeTheme::CardDark, 115);
+    auto micBox = createCard({ leftCx, 217.f }, { 206.f, 20.f }, NativeTheme::CardInner, 215);
     m_contentContainer->addChild(micBox, 3);
 
     m_mics = AudioCapture::get().getAvailableMicrophones();
@@ -197,7 +221,7 @@ void ShadowRecPopup::rebuildUI() {
     menu->addChild(nextBtn);
 
     // ---- Track 1 (Game Audio, 0% - 400%) ----
-    auto t1Card = createCard({ leftCx, 177.f }, { 206.f, 52.f }, NativeTheme::CardDark, 95);
+    auto t1Card = createCard({ leftCx, 177.f }, { 206.f, 52.f }, NativeTheme::CardInner, 205);
     m_contentContainer->addChild(t1Card, 3);
 
     float gVol = std::clamp(static_cast<float>(Mod::get()->getSettingValue<double>("game-volume")), 0.0f, 5.0f);
@@ -253,7 +277,7 @@ void ShadowRecPopup::rebuildUI() {
     m_contentContainer->addChild(m_gameSlider, 18);
 
     // ---- Track 2 (Mic Audio, 0% - 400%) ----
-    auto t2Card = createCard({ leftCx, 120.f }, { 206.f, 52.f }, NativeTheme::CardDark, 95);
+    auto t2Card = createCard({ leftCx, 120.f }, { 206.f, 52.f }, NativeTheme::CardInner, 205);
     m_contentContainer->addChild(t2Card, 3);
 
     float mVol = std::clamp(static_cast<float>(Mod::get()->getSettingValue<double>("mic-volume")), 0.0f, 5.0f);
@@ -332,7 +356,7 @@ void ShadowRecPopup::rebuildUI() {
 
     // ================= RIGHT TOP CARD: CAPTURE PROFILE =================
     float rightCx = 357.f;
-    auto rightTopCard = createCard({ rightCx, 193.f }, { 224.f, 122.f }, NativeTheme::CardDark, 105);
+    auto rightTopCard = createCard({ rightCx, 193.f }, { 224.f, 122.f }, NativeTheme::CardDark, 195);
     m_contentContainer->addChild(rightTopCard, 2);
 
     auto modeTitle = CCLabelBMFont::create(Localization::tr("capture_profile").c_str(), "goldFont.fnt");
@@ -444,7 +468,7 @@ void ShadowRecPopup::rebuildUI() {
     menu->addChild(badgeBtn);
 
     // ================= RIGHT BOTTOM CARD: HOTKEYS & VIDEO =================
-    auto rightBotCard = createCard({ rightCx, 88.f }, { 224.f, 80.f }, NativeTheme::CardDark, 105);
+    auto rightBotCard = createCard({ rightCx, 88.f }, { 224.f, 80.f }, NativeTheme::CardDark, 195);
     m_contentContainer->addChild(rightBotCard, 2);
 
     auto hkTitle = CCLabelBMFont::create(Localization::tr("hotkeys_title").c_str(), "goldFont.fnt");
@@ -637,6 +661,12 @@ void ShadowRecPopup::updateUI(float) {
     }
 
     auto& rec = RecorderManager::get();
+    bool ffNow = rec.isFFmpegAvailable();
+    if (ffNow != m_lastFfmpegInstalled && m_ffmpegBadgePill && m_ffmpegBadgeLabel) {
+        m_lastFfmpegInstalled = ffNow;
+        m_ffmpegBadgePill->setColor(ffNow ? NativeTheme::PillActive : NativeTheme::PillDanger);
+        m_ffmpegBadgeLabel->setString(Localization::tr(ffNow ? "ffmpeg_installed" : "ffmpeg_not_installed").c_str());
+    }
     bool nowActive = rec.isActive();
     if (nowActive != m_lastRecActive && m_toggleRecBtn) {
         m_lastRecActive = nowActive;
@@ -647,7 +677,7 @@ void ShadowRecPopup::updateUI(float) {
 
     std::string nextStatus;
     ccColor3B nextTextColor = NativeTheme::TextWhite;
-    ccColor3B nextBannerColor = NativeTheme::CardDark;
+    ccColor3B nextBannerColor = NativeTheme::CardInner;
 
     if (rec.isDownloadingFFmpeg()) {
         nextStatus = Localization::tr("status_dl_ffmpeg");

@@ -540,6 +540,15 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     if (m_active.load()) stopSession(false);
     auto mod = Mod::get();
     if (!mod->getSettingValue<bool>("enabled")) return false;
+
+    if (!isFFmpegAvailable()) {
+        Loader::get()->queueInMainThread([]() {
+            Notification::create(Localization::tr("ffmpeg_missing"), NotificationIcon::Error)->show();
+        });
+        return false;
+    }
+
+    SettingsCache::get().initListeners();
     AudioCapture::get().init();
     if (mod->getSettingValue<bool>("record-mic")) {
         AudioCapture::get().ensureMicrophoneReady();
@@ -555,7 +564,8 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     else if (res == "854x480") { m_outWidth = 852; m_outHeight = 480; }
     else { m_outWidth = m_srcWidth; m_outHeight = m_srcHeight; }
 
-    m_nv12Pipeline.store(VideoCapture::get().ensureGpuNv12Ready());
+    // Safe RGB24 path avoids OpenGL 2.1/4.6 compatibility shader crashes on AMD drivers
+    m_nv12Pipeline.store(false);
 
     m_currentSessionName = sessionName;
     m_fps = static_cast<int>(mod->getSettingValue<int64_t>("fps"));
