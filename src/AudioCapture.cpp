@@ -224,6 +224,7 @@ void AudioCapture::initMicrophone() {
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;
     config.sampleRate = 48000;
+    config.periodSizeInMilliseconds = 10;
     config.dataCallback = micDataCallback;
 
     auto* device = new ma_device();

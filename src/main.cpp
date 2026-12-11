@@ -90,9 +90,14 @@ class $modify(ShadowMenuLayer, MenuLayer) {
         log::info("ShadowRec: MenuLayer::init safe entry reached");
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
-            auto spr = CircleButtonSprite::createWithSpriteFrameName("GJ_playBtn2_001.png", 1.f, CircleBaseColor::Pink, CircleBaseSize::MediumAlt);
-            if (spr) {
-                auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ShadowMenuLayer::onOpenShadowRec));
+            CCNode* btnSpr = CCSprite::create("shadowrec_btn.png"_spr);
+            if (btnSpr) {
+                btnSpr->setScale(44.f / std::max(btnSpr->getContentSize().width, 1.f));
+            } else {
+                btnSpr = CircleButtonSprite::createWithSpriteFrameName("GJ_playBtn2_001.png", 1.f, CircleBaseColor::Pink, CircleBaseSize::MediumAlt);
+            }
+            if (btnSpr) {
+                auto btn = CCMenuItemSpriteExtra::create(btnSpr, this, menu_selector(ShadowMenuLayer::onOpenShadowRec));
                 if (btn) {
                     btn->setID("shadowrec-menu-btn"_spr);
                     bottomMenu->addChild(btn);

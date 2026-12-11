@@ -402,12 +402,12 @@ std::string RecorderManager::buildFFmpegCommand(
     std::string audioMapArgs;
     if (tracksMode == "1 Track (Mixed)") {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=shortest:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
+            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[g];[2:a]aresample=async=1:first_pts=0[m];[g][m]amix=inputs=2:duration=shortest:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
             aEncoder, audioBitrate
         );
     } else {
         audioMapArgs = std::format(
-            "-map 0:v -map 1:a -map 2:a -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"",
+            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[a1];[2:a]aresample=async=1:first_pts=0[a2]\" -map 0:v -map \"[a1]\" -map \"[a2]\" -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"",
             aEncoder, audioBitrate
         );
     }
@@ -567,6 +567,7 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     // Safe RGB24 path avoids OpenGL 2.1/4.6 compatibility shader crashes on AMD drivers
     m_nv12Pipeline.store(false);
 
+    m_firstVideoFrameSent.store(false, std::memory_order_release);
     m_currentSessionName = sessionName;
     m_fps = static_cast<int>(mod->getSettingValue<int64_t>("fps"));
     bool replayMode = mod->getSettingValue<bool>("replay-buffer-mode");
@@ -963,6 +964,9 @@ void RecorderManager::videoWriterLoop() {
             releaseFrameBuffer(std::move(job.ownedData));
         }
         if (!ok) break;
+        if (!m_firstVideoFrameSent.load(std::memory_order_relaxed)) {
+            m_firstVideoFrameSent.store(true, std::memory_order_release);
+        }
     }
 }
 
@@ -977,6 +981,11 @@ void RecorderManager::gameAudioWriterLoop() {
             if (m_stopThreads.load() && m_gameAudioQueue.empty()) break;
             chunk = std::move(m_gameAudioQueue.front());
             m_gameAudioQueue.pop_front();
+        }
+        if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) {
+            std::lock_guard plock(m_audioPoolMutex);
+            if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk));
+            continue;
         }
         DWORD written = 0;
         bool ok = WriteFile(m_hPipeGameAudio, chunk.data(), static_cast<DWORD>(chunk.size() * sizeof(float)), &written, nullptr) != 0;
@@ -996,6 +1005,11 @@ void RecorderManager::micAudioWriterLoop() {
             if (m_stopThreads.load() && m_micAudioQueue.empty()) break;
             chunk = std::move(m_micAudioQueue.front());
             m_micAudioQueue.pop_front();
+        }
+        if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) {
+            std::lock_guard plock(m_audioPoolMutex);
+            if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk));
+            continue;
         }
         DWORD written = 0;
         bool ok = WriteFile(m_hPipeMicAudio, chunk.data(), static_cast<DWORD>(chunk.size() * sizeof(float)), &written, nullptr) != 0;

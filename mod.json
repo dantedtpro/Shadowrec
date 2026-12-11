@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.0-beta.1",
+	"version": "v1.0.0",
 	"developer": "ShadowRec",
 	"description": "Ultra-lightweight GPU NV12 screen recorder & smooth Replay Buffer for GD with 2-track audio mixer, noise gate, custom keybinds, and StartPos/New Best auto-saving.",
 	"dependencies": {
@@ -20,10 +20,10 @@
 			"type": "string",
 			"name": "Language / Idioma",
 			"description": "Language for the Studio menu and notifications.\nRecommended: Your preferred language.",
-			"default": "Español",
+			"default": "Espa\u00f1ol",
 			"one-of": [
 				"English",
-				"Español"
+				"Espa\u00f1ol"
 			]
 		},
 		"enabled": {
@@ -307,5 +307,10 @@
 			"min": 0,
 			"max": 500
 		}
+	},
+	"resources": {
+		"sprites": [
+			"resources/shadowrec_btn.png"
+		]
 	}
 }

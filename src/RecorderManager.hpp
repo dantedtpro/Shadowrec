@@ -101,6 +101,7 @@ private:
     std::atomic<bool> m_minimizedPaused{false};
     std::atomic<bool> m_isReplayBuffer{false};
     std::atomic<bool> m_stopThreads{false};
+    std::atomic<bool> m_firstVideoFrameSent{false};
 
     int m_srcWidth = 0;
     int m_srcHeight = 0;
