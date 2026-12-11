@@ -106,7 +106,7 @@ void AudioCapture::initFMODTap() {
     m_gameSampleRate = sampleRate;
 
     FMOD_DSP_DESCRIPTION dspDesc{};
-    std::strncpy(dspDesc.name, "ShadowRecTap", sizeof(dspDesc.name) - 1);
+    std::memcpy(dspDesc.name, "ShadowRecTap", sizeof("ShadowRecTap"));
     dspDesc.version = 0x00010000;
     dspDesc.numinputbuffers = 1;
     dspDesc.numoutputbuffers = 1;

@@ -3,13 +3,14 @@
 #include <Geode/ui/GeodeUI.hpp>
 #include "AudioCapture.hpp"
 
-class ShadowRecPopup : public geode::Popup, public TextInputDelegate {
+class ShadowRecPopup : public geode::Popup {
 protected:
     bool init() override;
     void updateUI(float dt);
     void rebuildUI();
 
-    void textChanged(CCTextInputNode* input) override;
+    void onGameVolTextChanged(std::string const& str);
+    void onMicVolTextChanged(std::string const& str);
 
     void onToggleLanguage(cocos2d::CCObject*);
     void onPrevMic(cocos2d::CCObject*);

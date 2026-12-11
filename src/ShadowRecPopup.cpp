@@ -174,7 +174,7 @@ void ShadowRecPopup::rebuildUI() {
     m_gameVolInput->setFilter("0123456789");
     m_gameVolInput->setMaxCharCount(3);
     m_gameVolInput->setString(std::to_string(gPct));
-    m_gameVolInput->setDelegate(this);
+    m_gameVolInput->setCallback([this](std::string const& str) { this->onGameVolTextChanged(str); });
     m_gameVolInput->setPosition({ 192.f, 191.f });
     m_mainLayer->addChild(m_gameVolInput, 18);
 
@@ -218,7 +218,7 @@ void ShadowRecPopup::rebuildUI() {
     m_micVolInput->setFilter("0123456789");
     m_micVolInput->setMaxCharCount(3);
     m_micVolInput->setString(std::to_string(mPct));
-    m_micVolInput->setDelegate(this);
+    m_micVolInput->setCallback([this](std::string const& str) { this->onMicVolTextChanged(str); });
     m_micVolInput->setPosition({ 192.f, 135.f });
     m_mainLayer->addChild(m_micVolInput, 18);
 
@@ -529,9 +529,8 @@ void ShadowRecPopup::updateUI(float) {
     }
 }
 
-void ShadowRecPopup::textChanged(CCTextInputNode* input) {
-    if (m_updatingInputs || !input) return;
-    std::string str = input->getString();
+void ShadowRecPopup::onGameVolTextChanged(std::string const& str) {
+    if (m_updatingInputs) return;
     int pct = 0;
     if (!str.empty()) {
         try { pct = std::stoi(str); } catch (...) { pct = 0; }
@@ -540,13 +539,23 @@ void ShadowRecPopup::textChanged(CCTextInputNode* input) {
     double vol = static_cast<double>(pct) / 100.0;
 
     m_updatingInputs = true;
-    if (m_gameVolInput && input == m_gameVolInput->getInputNode()) {
-        Mod::get()->setSettingValue<double>("game-volume", vol);
-        if (m_gameSlider) m_gameSlider->setValue(static_cast<float>(vol / 2.0));
-    } else if (m_micVolInput && input == m_micVolInput->getInputNode()) {
-        Mod::get()->setSettingValue<double>("mic-volume", vol);
-        if (m_micSlider) m_micSlider->setValue(static_cast<float>(vol / 2.0));
+    Mod::get()->setSettingValue<double>("game-volume", vol);
+    if (m_gameSlider) m_gameSlider->setValue(static_cast<float>(vol / 2.0));
+    m_updatingInputs = false;
+}
+
+void ShadowRecPopup::onMicVolTextChanged(std::string const& str) {
+    if (m_updatingInputs) return;
+    int pct = 0;
+    if (!str.empty()) {
+        try { pct = std::stoi(str); } catch (...) { pct = 0; }
     }
+    pct = std::clamp(pct, 0, 200);
+    double vol = static_cast<double>(pct) / 100.0;
+
+    m_updatingInputs = true;
+    Mod::get()->setSettingValue<double>("mic-volume", vol);
+    if (m_micSlider) m_micSlider->setValue(static_cast<float>(vol / 2.0));
     m_updatingInputs = false;
 }
 
