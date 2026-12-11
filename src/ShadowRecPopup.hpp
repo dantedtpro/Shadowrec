@@ -40,6 +40,7 @@ protected:
     void onCycleResolution(cocos2d::CCObject*);
     void onCycleReplaySec(cocos2d::CCObject*);
     void onResetRecommended(cocos2d::CCObject*);
+    void onApplyListMode(cocos2d::CCObject*);
 
     void onToggleManualRec(cocos2d::CCObject*);
     void onSaveClipNow(cocos2d::CCObject*);

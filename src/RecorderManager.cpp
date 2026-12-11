@@ -6,6 +6,7 @@
 #include "SettingsCache.hpp"
 #include <GL/gl.h>
 #include <format>
+#include <fstream>
 #include <algorithm>
 #include <cctype>
 
@@ -16,7 +17,7 @@ RecorderManager& RecorderManager::get() {
     return instance;
 }
 
-RecorderManager::~RecorderManager() { stopSession(false); }
+RecorderManager::~RecorderManager() { stopSession(!m_isReplayBuffer.load(), "AutoSaved"); }
 
 static std::string sanitizeFilename(std::string name) {
     for (char& c : name) {
@@ -335,8 +336,8 @@ std::vector<uint8_t> RecorderManager::acquireFrameBuffer(size_t byteSize) {
 
 void RecorderManager::releaseFrameBuffer(std::vector<uint8_t>&& buf) {
     std::lock_guard lock(m_poolMutex);
-    // Keep pool tiny (max 4 raw frames) to minimize idle working-set RAM
-    if (m_framePool.size() < 4) {
+    // Keep pool ultra-lean (max 2 raw frames) to minimize working-set RAM
+    if (m_framePool.size() < 2) {
         m_framePool.push_back(std::move(buf));
     }
 }
@@ -378,14 +379,14 @@ std::string RecorderManager::buildFFmpegCommand(
     } else if (vEncoder == "h264_nvenc" || vEncoder == "hevc_nvenc") {
         std::string nvP = (quality == "Quality") ? "p5" : ((quality == "Balanced") ? "p3" : "p1");
         if (useCQP) {
-            vArgs = std::format("-c:v {} -preset {} -rc vbr -cq {} -b:v 0 -maxrate {}M {} -pix_fmt {}", vEncoder, nvP, cqVal, videoBitrate, gopArg, gpuPixFmt);
+            vArgs = std::format("-c:v {} -preset {} -rc vbr -cq {} -b:v 0 -maxrate {}M -bufsize {}M {} -pix_fmt {}", vEncoder, nvP, cqVal, videoBitrate, videoBitrate * 2, gopArg, gpuPixFmt);
         } else {
             vArgs = std::format("-c:v {} -preset {} -rc cbr -b:v {}M {} -pix_fmt {}", vEncoder, nvP, videoBitrate, gopArg, gpuPixFmt);
         }
     } else if (vEncoder == "h264_qsv") {
         std::string qsvP = (quality == "Quality") ? "medium" : ((quality == "Balanced") ? "faster" : "veryfast");
         if (useCQP) {
-            vArgs = std::format("-c:v h264_qsv -preset {} -global_quality {} -maxrate {}M {} -pix_fmt {}", qsvP, cqVal, videoBitrate, gopArg, gpuPixFmt);
+            vArgs = std::format("-c:v h264_qsv -preset {} -global_quality {} -maxrate {}M -bufsize {}M {} -pix_fmt {}", qsvP, cqVal, videoBitrate, videoBitrate * 2, gopArg, gpuPixFmt);
         } else {
             vArgs = std::format("-c:v h264_qsv -preset {} -b:v {}M {} -pix_fmt {}", qsvP, videoBitrate, gopArg, gpuPixFmt);
         }
@@ -435,7 +436,7 @@ std::string RecorderManager::buildFFmpegCommand(
 
     return std::format(
         "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
-        "-f rawvideo -pix_fmt rgb24 -s {}x{} -r {} -i \"{}\" "
+        "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
         "-f f32le -ar {} -ac 2 -i \"{}\" "
         "-f f32le -ar 48000 -ac 2 -i \"{}\" "
         "-vf \"{}\" {} {} {}",
@@ -445,7 +446,7 @@ std::string RecorderManager::buildFFmpegCommand(
 }
 
 bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile, bool replayToStdout, std::string const& encoderOverride) {
-    DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2) : static_cast<DWORD>(m_srcWidth * m_srcHeight * 3);
+    DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2) : static_cast<DWORD>(m_srcWidth * m_srcHeight * 4);
     static std::atomic<uint64_t> s_pipeSessionId{0};
     uint64_t sid = ++s_pipeSessionId;
     std::string pipeVidStr = std::format(R"(\\.\pipe\gd_shadowrec_vid_{})", sid);
@@ -466,6 +467,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     }
 
     HANDLE hStdoutWrite = INVALID_HANDLE_VALUE;
+    HANDLE hNul = INVALID_HANDLE_VALUE;
     STARTUPINFOA si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -483,10 +485,11 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
             return false;
         }
         SetHandleInformation(m_hStdoutRead, HANDLE_FLAG_INHERIT, 0);
+        hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         si.dwFlags |= STARTF_USESTDHANDLES;
         si.hStdOutput = hStdoutWrite;
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdError = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdInput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_INPUT_HANDLE);
         inheritHandles = TRUE;
     }
 
@@ -502,6 +505,9 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     );
     if (hStdoutWrite != INVALID_HANDLE_VALUE) {
         CloseHandle(hStdoutWrite);
+    }
+    if (hNul != INVALID_HANDLE_VALUE) {
+        CloseHandle(hNul);
     }
 
     if (!ok) {
@@ -568,6 +574,13 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     m_nv12Pipeline.store(false);
 
     m_firstVideoFrameSent.store(false, std::memory_order_release);
+    m_droppedFrames.store(0, std::memory_order_relaxed);
+    m_paddedFrames.store(0, std::memory_order_relaxed);
+    m_sessionStartTime = std::chrono::steady_clock::now();
+    {
+        std::lock_guard lock(m_chaptersMutex);
+        m_chapters.clear();
+    }
     m_currentSessionName = sessionName;
     m_fps = static_cast<int>(mod->getSettingValue<int64_t>("fps"));
     bool replayMode = mod->getSettingValue<bool>("replay-buffer-mode");
@@ -576,8 +589,12 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     if (replayMode) {
         {
             std::lock_guard lock(m_replayMutex);
-            m_replayChunks.clear();
-            m_replayBytesUsed = 0;
+            m_ringMeta.clear();
+            m_ringReadPos = 0;
+            m_ringWritePos = 0;
+            if (m_ringBuf.empty()) {
+                m_ringBuf.resize(16 * 1024 * 1024); // Start with clean 16 MB contiguous ring
+            }
         }
         if (!launchFFmpegAndPipes({}, true)) return false;
         m_active.store(true);
@@ -593,6 +610,7 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
 }
 
 void RecorderManager::handleWindowResize(int newW, int newH) {
+    if (newW < 64 || newH < 64 || (newW == m_srcWidth && newH == m_srcHeight)) return;
     if (m_resizePending.exchange(true)) return;
     std::string sessionCopy = m_currentSessionName;
     Loader::get()->queueInMainThread([this, sessionCopy, newW, newH]() {
@@ -615,12 +633,24 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
     m_stopThreads.store(true);
     m_videoCv.notify_all(); m_gameAudioCv.notify_all(); m_micAudioCv.notify_all();
-    if (m_videoThread.joinable()) m_videoThread.join();
+    if (m_videoThread.joinable()) {
+        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_videoThread.native_handle()));
+        m_videoThread.join();
+    }
     m_writerRunning.store(false, std::memory_order_release);
-    if (m_gameAudioThread.joinable()) m_gameAudioThread.join();
-    if (m_micAudioThread.joinable()) m_micAudioThread.join();
+    if (m_gameAudioThread.joinable()) {
+        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_gameAudioThread.native_handle()));
+        m_gameAudioThread.join();
+    }
+    if (m_micAudioThread.joinable()) {
+        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_micAudioThread.native_handle()));
+        m_micAudioThread.join();
+    }
 
-    cleanupHandles();
+    // Close input pipes first so FFmpeg receives EOF and closes stdout cleanly
+    if (m_hPipeVideo != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeVideo); m_hPipeVideo = INVALID_HANDLE_VALUE; }
+    if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeGameAudio); m_hPipeGameAudio = INVALID_HANDLE_VALUE; }
+    if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeMicAudio); m_hPipeMicAudio = INVALID_HANDLE_VALUE; }
 
     {
         std::lock_guard lock(m_videoMutex);
@@ -630,7 +660,11 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         m_videoQueue.clear();
     }
 
-    if (m_replayReaderThread.joinable()) m_replayReaderThread.join();
+    if (m_replayReaderThread.joinable()) {
+        CancelSynchronousIo(reinterpret_cast<HANDLE>(m_replayReaderThread.native_handle()));
+        m_replayReaderThread.join();
+    }
+    cleanupHandles();
 
     { std::lock_guard lock(m_gameAudioMutex); m_gameAudioQueue.clear(); }
     { std::lock_guard lock(m_micAudioMutex); m_micAudioQueue.clear(); }
@@ -638,9 +672,11 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     { std::lock_guard lock(m_audioPoolMutex); m_audioPool.clear(); m_audioPool.shrink_to_fit(); }
     if (wasReplay) {
         std::lock_guard lock(m_replayMutex);
-        m_replayChunks.clear();
-        m_replayBytesUsed = 0;
-        if (m_replayPool) m_replayPool->clear();
+        m_ringMeta.clear();
+        m_ringReadPos = 0;
+        m_ringWritePos = 0;
+        m_ringBuf.clear();
+        m_ringBuf.shrink_to_fit();
     }
 
     PROCESS_INFORMATION procCopy = m_ffmpegProc;
@@ -650,8 +686,16 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     std::string ext = Mod::get()->getSettingValue<std::string>("container-format");
     std::string safeName = sanitizeFilename(m_currentSessionName);
     std::string tagPart = suffixTag.empty() ? "" : ("_" + sanitizeFilename(suffixTag));
+    std::vector<SessionChapter> chaptersCopy;
+    {
+        std::lock_guard lock(m_chaptersMutex);
+        chaptersCopy = std::move(m_chapters);
+        m_chapters.clear();
+    }
+    auto ffmpegPath = resolveFFmpegPath();
+    uint64_t totalDrops = getDroppedOrPaddedFrames();
 
-    std::thread([procCopy, tempFileCopy, keepRecording, wasReplay, ext, safeName, tagPart]() {
+    std::thread([procCopy, tempFileCopy, keepRecording, wasReplay, ext, safeName, tagPart, chaptersCopy = std::move(chaptersCopy), ffmpegPath, totalDrops]() {
         if (procCopy.hProcess) {
             WaitForSingleObject(procCopy.hProcess, 5000);
             CloseHandle(procCopy.hProcess);
@@ -668,61 +712,151 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
         auto ts = formatLocalTimestamp();
         auto finalPath = tempFileCopy.parent_path() / std::format("{}{}_{}.{}", safeName, tagPart, ts, ext);
-        std::filesystem::rename(tempFileCopy, finalPath, ec);
-        if (!ec) {
-            Loader::get()->queueInMainThread([finalPath]() {
-                Notification::create(Localization::tr("clip_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
+        bool savedOk = false;
+
+        // Automatically embed chapter markers for long sessions with >= 1 highlight/death marker
+        if (!chaptersCopy.empty()) {
+            auto metaPath = tempFileCopy;
+            metaPath += ".ffmeta";
+            {
+                std::ofstream mf(metaPath, std::ios::binary | std::ios::trunc);
+                if (mf.is_open()) {
+                    mf << ";FFMETADATA1
+";
+                    for (size_t i = 0; i < chaptersCopy.size(); ++i) {
+                        int64_t startMs = std::max<int64_t>(0, chaptersCopy[i].timeMs);
+                        int64_t endMs = (i + 1 < chaptersCopy.size())
+                            ? std::max(startMs + 1000, chaptersCopy[i + 1].timeMs)
+                            : (startMs + 1000);
+                        std::string cleanTitle = chaptersCopy[i].title;
+                        for (char& ch : cleanTitle) {
+                            if (ch == '\n' || ch == '\r' || ch == '=' || ch == ';') ch = ' ';
+                        }
+                        mf << "[CHAPTER]
+TIMEBASE=1/1000
+START=" << startMs << "
+END=" << endMs << "
+title=" << cleanTitle << "
+";
+                    }
+                }
+            }
+
+            std::string extraOut = (ext == "mp4") ? "-movflags +faststart" : "";
+            std::string cmd = std::format(
+                ""{}" -y -loglevel error -i "{}" -i "{}" -map_metadata 1 -map 0 -c copy {} "{}"",
+                ffmpegPath.string(), tempFileCopy.string(), metaPath.string(), extraOut, finalPath.string()
+            );
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 15000);
+                DWORD exitCode = 1;
+                if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0 && std::filesystem::exists(finalPath, ec) && std::filesystem::file_size(finalPath, ec) > 0) {
+                    savedOk = true;
+                    std::filesystem::remove(tempFileCopy, ec);
+                }
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+            std::filesystem::remove(metaPath, ec);
+        }
+
+        if (!savedOk) {
+            std::filesystem::rename(tempFileCopy, finalPath, ec);
+            savedOk = !ec;
+        }
+
+        if (savedOk) {
+            Loader::get()->queueInMainThread([finalPath, totalDrops]() {
+                std::string suffix = (totalDrops == 0)
+                    ? " [0 drops - OK]"
+                    : std::format(" [{} drops/pad]", totalDrops);
+                Notification::create(
+                    Localization::tr("clip_saved") + finalPath.filename().string() + suffix,
+                    totalDrops == 0 ? NotificationIcon::Success : NotificationIcon::Warning
+                )->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
             });
         }
     }).detach();
 }
 
-std::shared_ptr<std::vector<uint8_t>> RecorderManager::acquireReplayChunk(size_t reserveSize) {
-    std::vector<uint8_t>* rawBuf = nullptr;
-    if (m_replayPool) {
-        std::lock_guard lock(m_replayPool->mutex);
-        if (!m_replayPool->freeBlocks.empty()) {
-            rawBuf = m_replayPool->freeBlocks.back();
-            m_replayPool->freeBlocks.pop_back();
-        }
-    }
-    if (!rawBuf) {
-        rawBuf = new std::vector<uint8_t>();
-        rawBuf->reserve(reserveSize);
-    } else {
-        rawBuf->clear();
-    }
+void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
+    if (!data || len == 0) return;
+    size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
+    size_t cap = m_ringBuf.size();
 
-    std::weak_ptr<ReplayChunkPool> weakPool = m_replayPool;
-    return std::shared_ptr<std::vector<uint8_t>>(rawBuf, [weakPool](std::vector<uint8_t>* ptr) {
-        if (!ptr) return;
-        if (auto pool = weakPool.lock()) {
-            std::lock_guard lock(pool->mutex);
-            if (pool->freeBlocks.size() < ReplayChunkPool::kMaxPooledBlocks) {
-                ptr->clear();
-                pool->freeBlocks.push_back(ptr);
-                return;
+    if (used + len > cap) {
+        // Grow contiguous ring buffer cleanly (rounded to 4 MB increments) without fragmentation
+        size_t minNeeded = used + len;
+        size_t newCap = std::max<size_t>(cap == 0 ? (16 * 1024 * 1024) : (cap + cap / 2), minNeeded);
+        newCap = ((newCap + (4 * 1024 * 1024 - 1)) / (4 * 1024 * 1024)) * (4 * 1024 * 1024);
+        std::vector<uint8_t> grown(newCap);
+        if (used > 0 && cap > 0) {
+            size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
+            size_t firstPart = std::min(used, cap - rOff);
+            std::memcpy(grown.data(), m_ringBuf.data() + rOff, firstPart);
+            if (used > firstPart) {
+                std::memcpy(grown.data() + firstPart, m_ringBuf.data(), used - firstPart);
             }
         }
-        delete ptr;
-    });
+        m_ringBuf.swap(grown);
+        m_ringReadPos = 0;
+        m_ringWritePos = used;
+        cap = newCap;
+    }
+
+    size_t wOff = static_cast<size_t>(m_ringWritePos % cap);
+    size_t firstPart = std::min(len, cap - wOff);
+    std::memcpy(m_ringBuf.data() + wOff, data, firstPart);
+    if (len > firstPart) {
+        std::memcpy(m_ringBuf.data(), data + firstPart, len - firstPart);
+    }
+    m_ringWritePos += len;
 }
 
 bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
     if (!m_isReplayBuffer.load()) return false;
 
-    // ZERO-COPY SNAPSHOT: Only copies tiny shared_ptr handles (~32 KB instead of 50+ MB)
-    std::vector<std::shared_ptr<std::vector<uint8_t>>> chunkRefs;
+    // Flat contiguous snapshot: at most 2 memcpy calls around the ring boundary (~1-2 ms)
+    std::vector<uint8_t> snapshot;
     {
         std::lock_guard lock(m_replayMutex);
-        if (m_replayChunks.empty()) return false;
-        chunkRefs.reserve(m_replayChunks.size());
-        for (auto const& c : m_replayChunks) {
-            if (c.data && !c.data->empty()) chunkRefs.push_back(c.data);
+        size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
+        size_t cap = m_ringBuf.size();
+        if (used == 0 || cap == 0) return false;
+        snapshot.resize(used);
+        size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
+        size_t firstPart = std::min(used, cap - rOff);
+        std::memcpy(snapshot.data(), m_ringBuf.data() + rOff, firstPart);
+        if (used > firstPart) {
+            std::memcpy(snapshot.data() + firstPart, m_ringBuf.data(), used - firstPart);
         }
     }
-    if (chunkRefs.empty()) return false;
+    if (snapshot.empty()) return false;
+
+    // Keyframe alignment: scan up to first 35% of MPEG-TS stream for clean PAT (PID 0x0000) or random_access_indicator
+    size_t startOffset = 0;
+    constexpr size_t kTsPkt = 188;
+    size_t maxScan = std::min(snapshot.size(), snapshot.size() * 35 / 100);
+    for (size_t i = 0; i + kTsPkt <= maxScan; ) {
+        if (snapshot[i] != 0x47) { ++i; continue; }
+        uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
+        bool hasAdapt = (snapshot[i + 3] & 0x20) != 0;
+        bool isRandomAccess = hasAdapt && (snapshot[i + 4] > 0) && ((snapshot[i + 5] & 0x40) != 0);
+        if (pid == 0x0000 || isRandomAccess) {
+            startOffset = i;
+            break;
+        }
+        i += kTsPkt;
+    }
+    if (startOffset > 0 && startOffset + kTsPkt < snapshot.size()) {
+        snapshot.erase(snapshot.begin(), snapshot.begin() + startOffset);
+    }
 
     auto ts = formatLocalTimestamp();
     std::string ext = Mod::get()->getSettingValue<std::string>("container-format");
@@ -735,7 +869,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         ffmpegPath.string(), extraOut, finalPath.string()
     );
 
-    std::thread([cmd = std::move(cmd), finalPath, chunks = std::move(chunkRefs)]() mutable {
+    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapshot)]() mutable {
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(SECURITY_ATTRIBUTES);
         sa.bInheritHandle = TRUE;
@@ -745,17 +879,19 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         if (!CreatePipe(&hStdinRead, &hStdinWrite, &sa, 512 * 1024)) return;
         SetHandleInformation(hStdinWrite, HANDLE_FLAG_INHERIT, 0);
 
+        HANDLE hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         STARTUPINFOA si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
         si.wShowWindow = SW_HIDE;
         si.hStdInput = hStdinRead;
-        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdOutput = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = (hNul != INVALID_HANDLE_VALUE) ? hNul : GetStdHandle(STD_ERROR_HANDLE);
 
         PROCESS_INFORMATION pi{};
         BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi);
         CloseHandle(hStdinRead);
+        if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
 
         if (!ok) {
             CloseHandle(hStdinWrite);
@@ -765,19 +901,14 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
             return;
         }
 
-        bool pipeOk = true;
-        for (auto const& block : chunks) {
-            if (!pipeOk || !block || block->empty()) continue;
-            size_t offset = 0;
-            while (offset < block->size()) {
-                DWORD toWrite = static_cast<DWORD>(std::min<size_t>(65536, block->size() - offset));
-                DWORD written = 0;
-                if (!WriteFile(hStdinWrite, block->data() + offset, toWrite, &written, nullptr) || written == 0) {
-                    pipeOk = false;
-                    break;
-                }
-                offset += written;
+        size_t offset = 0;
+        while (offset < data.size()) {
+            DWORD toWrite = static_cast<DWORD>(std::min<size_t>(65536, data.size() - offset));
+            DWORD written = 0;
+            if (!WriteFile(hStdinWrite, data.data() + offset, toWrite, &written, nullptr) || written == 0) {
+                break;
             }
+            offset += written;
         }
         CloseHandle(hStdinWrite);
 
@@ -791,13 +922,26 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
                 Notification::create(Localization::tr("replay_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
             });
+        } else if (!data.empty()) {
+            // Emergency raw MPEG-TS fallback: never lose a clip even if remux fails
+            auto fallbackPath = finalPath;
+            fallbackPath.replace_extension(".ts");
+            std::ofstream outTs(fallbackPath, std::ios::binary | std::ios::trunc);
+            if (outTs.is_open()) {
+                outTs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                outTs.close();
+                Loader::get()->queueInMainThread([fallbackPath]() {
+                    Notification::create(Localization::tr("replay_saved") + fallbackPath.filename().string(), NotificationIcon::Success)->show();
+                    enforceClipsFolderLimitAsync(fallbackPath.parent_path());
+                });
+            }
         }
     }).detach();
     return true;
 }
 
 void RecorderManager::replayStdoutReaderLoop() {
-    // 188-byte MPEG-TS aligned recyclable chunks (~24 KB each) with zero heap churn
+    // 188-byte MPEG-TS aligned chunks (~24 KB) written directly into the contiguous ring buffer
     constexpr size_t kTsPacket = 188;
     constexpr size_t kChunkTarget = kTsPacket * 128;
     std::vector<uint8_t> readBuf(32768);
@@ -805,7 +949,7 @@ void RecorderManager::replayStdoutReaderLoop() {
     pending.reserve(kChunkTarget * 4);
     size_t pendingOffset = 0;
 
-    while (m_hStdoutRead != INVALID_HANDLE_VALUE) {
+    while (m_hStdoutRead != INVALID_HANDLE_VALUE && !m_stopThreads.load(std::memory_order_relaxed)) {
         DWORD bytesRead = 0;
         BOOL ok = ReadFile(m_hStdoutRead, readBuf.data(), static_cast<DWORD>(readBuf.size()), &bytesRead, nullptr);
         if (!ok || bytesRead == 0) break;
@@ -813,21 +957,16 @@ void RecorderManager::replayStdoutReaderLoop() {
         pending.insert(pending.end(), readBuf.begin(), readBuf.begin() + bytesRead);
 
         while (pending.size() - pendingOffset >= kChunkTarget) {
-            auto block = acquireReplayChunk(kChunkTarget);
-            block->assign(pending.begin() + pendingOffset, pending.begin() + pendingOffset + kChunkTarget);
+            auto now = std::chrono::steady_clock::now();
+            {
+                std::lock_guard lock(m_replayMutex);
+                appendToRingBuffer(pending.data() + pendingOffset, kChunkTarget);
+                m_ringMeta.push_back({ now, static_cast<uint32_t>(kChunkTarget) });
+                trimReplayBuffer();
+            }
             pendingOffset += kChunkTarget;
-
-            TimedCompressedChunk chunk;
-            chunk.timestamp = std::chrono::steady_clock::now();
-            chunk.data = std::move(block);
-
-            std::lock_guard lock(m_replayMutex);
-            m_replayBytesUsed += chunk.data->size();
-            m_replayChunks.push_back(std::move(chunk));
-            trimReplayBuffer();
         }
 
-        // Compact staging buffer only occasionally instead of shifting on every chunk
         if (pendingOffset >= kChunkTarget * 2) {
             pending.erase(pending.begin(), pending.begin() + pendingOffset);
             pendingOffset = 0;
@@ -839,23 +978,25 @@ void RecorderManager::trimReplayBuffer() {
     int maxSec = SettingsCache::get().replaySeconds.load(std::memory_order_relaxed);
     auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(maxSec);
 
-    while (!m_replayChunks.empty() && m_replayChunks.front().timestamp < cutoff) {
-        if (m_replayChunks.front().data) {
-            m_replayBytesUsed -= m_replayChunks.front().data->size();
-        }
-        m_replayChunks.pop_front();
+    while (!m_ringMeta.empty() && m_ringMeta.front().timestamp < cutoff) {
+        m_ringReadPos += m_ringMeta.front().length;
+        m_ringMeta.pop_front();
+    }
+    if (m_ringMeta.empty()) {
+        m_ringReadPos = 0;
+        m_ringWritePos = 0;
     }
 }
 
 size_t RecorderManager::getCurrentRamUsageMB() const {
     std::lock_guard lock(m_replayMutex);
-    return m_replayBytesUsed / (1024 * 1024);
+    return static_cast<size_t>(m_ringWritePos - m_ringReadPos) / (1024 * 1024);
 }
 
 double RecorderManager::getBufferedSeconds() const {
     std::lock_guard lock(m_replayMutex);
-    if (m_replayChunks.size() < 2) return 0.0;
-    return std::chrono::duration<double>(m_replayChunks.back().timestamp - m_replayChunks.front().timestamp).count();
+    if (m_ringMeta.size() < 2) return 0.0;
+    return std::chrono::duration<double>(m_ringMeta.back().timestamp - m_ringMeta.front().timestamp).count();
 }
 
 void RecorderManager::pushVideoFrame(std::vector<uint8_t>&& rgbData) {
@@ -864,11 +1005,12 @@ void RecorderManager::pushVideoFrame(std::vector<uint8_t>&& rgbData) {
         return;
     }
     std::lock_guard lock(m_videoMutex);
-    if (m_videoQueue.size() >= 3) {
+    if (m_videoQueue.size() >= 2) {
         auto& old = m_videoQueue.front();
         if (old.pboIndex >= 0) VideoCapture::get().releasePersistentPbo(old.pboIndex);
         else releaseFrameBuffer(std::move(old.ownedData));
         m_videoQueue.pop_front();
+        m_droppedFrames.fetch_add(1, std::memory_order_relaxed);
     }
     VideoFrameJob job;
     job.ownedData = std::move(rgbData);
@@ -882,11 +1024,12 @@ void RecorderManager::pushDirectPboFrame(int pboIndex, const void* mappedPtr, si
         return;
     }
     std::lock_guard lock(m_videoMutex);
-    if (m_videoQueue.size() >= 3) {
+    if (m_videoQueue.size() >= 2) {
         auto& old = m_videoQueue.front();
         if (old.pboIndex >= 0) VideoCapture::get().releasePersistentPbo(old.pboIndex);
         else releaseFrameBuffer(std::move(old.ownedData));
         m_videoQueue.pop_front();
+        m_droppedFrames.fetch_add(1, std::memory_order_relaxed);
     }
     VideoFrameJob job;
     job.pboIndex = pboIndex;
@@ -909,7 +1052,7 @@ void RecorderManager::pushGameAudio(const float* pcmData, size_t sampleCount) {
     buf.assign(pcmData, pcmData + sampleCount);
 
     std::lock_guard lock(m_gameAudioMutex);
-    if (m_gameAudioQueue.size() >= 24) {
+    if (m_gameAudioQueue.size() >= 16) {
         auto dropped = std::move(m_gameAudioQueue.front());
         m_gameAudioQueue.pop_front();
         std::lock_guard plock(m_audioPoolMutex);
@@ -932,7 +1075,7 @@ void RecorderManager::pushMicAudio(const float* pcmData, size_t sampleCount) {
     buf.assign(pcmData, pcmData + sampleCount);
 
     std::lock_guard lock(m_micAudioMutex);
-    if (m_micAudioQueue.size() >= 24) {
+    if (m_micAudioQueue.size() >= 16) {
         auto dropped = std::move(m_micAudioQueue.front());
         m_micAudioQueue.pop_front();
         std::lock_guard plock(m_audioPoolMutex);
@@ -945,27 +1088,83 @@ void RecorderManager::pushMicAudio(const float* pcmData, size_t sampleCount) {
 void RecorderManager::videoWriterLoop() {
     if (m_hPipeVideo == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeVideo, nullptr);
+
+    const double frameIntervalSec = 1.0 / static_cast<double>(std::max(1, m_fps));
+    const auto waitTimeout = std::chrono::milliseconds(std::max(4, static_cast<int>(frameIntervalSec * 1000.0)));
+    std::vector<uint8_t> lastSentFrame;
+    bool hasFirstFrame = false;
+    std::chrono::steady_clock::time_point timelineOrigin{};
+    uint64_t framesWritten = 0;
+    bool wasPaused = false;
+    std::chrono::steady_clock::time_point pauseStart{};
+
     while (true) {
         VideoFrameJob job;
+        bool hasJob = false;
         {
             std::unique_lock lock(m_videoMutex);
-            m_videoCv.wait(lock, [&]() { return m_stopThreads.load() || !m_videoQueue.empty(); });
+            m_videoCv.wait_for(lock, waitTimeout, [&]() { return m_stopThreads.load() || !m_videoQueue.empty(); });
             if (m_stopThreads.load() && m_videoQueue.empty()) break;
-            job = std::move(m_videoQueue.front());
-            m_videoQueue.pop_front();
+            if (!m_videoQueue.empty()) {
+                job = std::move(m_videoQueue.front());
+                m_videoQueue.pop_front();
+                hasJob = true;
+            }
         }
-        DWORD written = 0;
-        bool ok = false;
-        if (job.pboIndex >= 0 && job.directPtr) {
-            ok = WriteFile(m_hPipeVideo, job.directPtr, static_cast<DWORD>(job.directSize), &written, nullptr) != 0;
-            VideoCapture::get().releasePersistentPbo(job.pboIndex);
-        } else {
-            ok = WriteFile(m_hPipeVideo, job.ownedData.data(), static_cast<DWORD>(job.ownedData.size()), &written, nullptr) != 0;
-            releaseFrameBuffer(std::move(job.ownedData));
+
+        bool isPaused = m_minimizedPaused.load(std::memory_order_relaxed);
+        if (isPaused && !wasPaused) {
+            pauseStart = std::chrono::steady_clock::now();
+            wasPaused = true;
+        } else if (!isPaused && wasPaused) {
+            if (hasFirstFrame) {
+                timelineOrigin += (std::chrono::steady_clock::now() - pauseStart);
+            }
+            wasPaused = false;
         }
-        if (!ok) break;
-        if (!m_firstVideoFrameSent.load(std::memory_order_relaxed)) {
-            m_firstVideoFrameSent.store(true, std::memory_order_release);
+
+        if (hasJob) {
+            DWORD written = 0;
+            bool ok = false;
+            if (job.pboIndex >= 0 && job.directPtr) {
+                ok = WriteFile(m_hPipeVideo, job.directPtr, static_cast<DWORD>(job.directSize), &written, nullptr) != 0;
+                if (ok) {
+                    lastSentFrame.resize(job.directSize);
+                    std::memcpy(lastSentFrame.data(), job.directPtr, job.directSize);
+                }
+                VideoCapture::get().releasePersistentPbo(job.pboIndex);
+            } else {
+                ok = WriteFile(m_hPipeVideo, job.ownedData.data(), static_cast<DWORD>(job.ownedData.size()), &written, nullptr) != 0;
+                if (ok) {
+                    std::swap(lastSentFrame, job.ownedData);
+                }
+                if (!job.ownedData.empty()) releaseFrameBuffer(std::move(job.ownedData));
+            }
+            if (!ok) break;
+            ++framesWritten;
+            if (!hasFirstFrame) {
+                hasFirstFrame = true;
+                timelineOrigin = std::chrono::steady_clock::now();
+                m_firstVideoFrameSent.store(true, std::memory_order_release);
+            }
+        } else if (hasFirstFrame && !isPaused && !lastSentFrame.empty() && !m_stopThreads.load()) {
+            // Anti-desync frame duplicator: if GD drops FPS or a GPU fence skips, pad exact missing frames on background thread
+            double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - timelineOrigin).count();
+            uint64_t expectedFrames = static_cast<uint64_t>(elapsedSec / frameIntervalSec);
+            if (expectedFrames > framesWritten + 1) {
+                uint64_t toPad = std::min<uint64_t>(expectedFrames - framesWritten - 1, 4);
+                bool pipeOk = true;
+                for (uint64_t p = 0; p < toPad && !m_stopThreads.load(); ++p) {
+                    DWORD written = 0;
+                    if (!WriteFile(m_hPipeVideo, lastSentFrame.data(), static_cast<DWORD>(lastSentFrame.size()), &written, nullptr)) {
+                        pipeOk = false;
+                        break;
+                    }
+                    ++framesWritten;
+                    m_paddedFrames.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (!pipeOk) break;
+            }
         }
     }
 }
@@ -1023,4 +1222,14 @@ void RecorderManager::cleanupHandles() {
     if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeGameAudio); m_hPipeGameAudio = INVALID_HANDLE_VALUE; }
     if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeMicAudio); m_hPipeMicAudio = INVALID_HANDLE_VALUE; }
     if (m_hStdoutRead != INVALID_HANDLE_VALUE) { CloseHandle(m_hStdoutRead); m_hStdoutRead = INVALID_HANDLE_VALUE; }
+}
+
+void RecorderManager::addChapterMarker(std::string const& title) {
+    if (!m_active.load() || m_isReplayBuffer.load() || title.empty()) return;
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - m_sessionStartTime
+    ).count();
+    std::lock_guard lock(m_chaptersMutex);
+    if (m_chapters.size() >= 200) return;
+    m_chapters.push_back({ std::max<int64_t>(0, elapsedMs), title });
 }

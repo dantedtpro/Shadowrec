@@ -161,6 +161,8 @@ void AudioCapture::initFMODTap() {
         if (engine->m_system->getMasterChannelGroup(&masterGroup) == FMOD_OK && masterGroup) {
             if (masterGroup->addDSP(FMOD_CHANNELCONTROL_DSP_TAIL, dsp) == FMOD_OK) {
                 m_dspPtr = dsp;
+            } else {
+                dsp->release();
             }
         }
     }

@@ -13,17 +13,30 @@
 using namespace geode::prelude;
 
 namespace NativeTheme {
-    // Cohesive Studio Dark-Slate Palette
-    constexpr ccColor3B CardDark      = { 14, 18, 28 };
-    constexpr ccColor3B CardInner     = { 22, 28, 42 };
-    constexpr ccColor3B PillNeutral   = { 34, 43, 62 };
-    constexpr ccColor3B PillActive    = { 36, 164, 88 };   // Emerald Green (Installed / ON)
-    constexpr ccColor3B PillDanger    = { 196, 54, 54 };   // Crimson Red (Not Installed / Stop)
-    constexpr ccColor3B PillBlue      = { 44, 114, 192 };  // Studio Blue
-    constexpr ccColor3B TextWhite     = { 244, 247, 252 };
-    constexpr ccColor3B TextSoft      = { 184, 198, 220 };
-    constexpr ccColor3B TextGold      = { 255, 214, 102 };
-    constexpr ccColor3B TextCyan      = { 136, 218, 255 };
+    // Bright GD Royal Studio Palette
+    constexpr ccColor3B CardDark      = { 26, 58, 118 };
+    constexpr ccColor3B CardInner     = { 40, 82, 158 };
+    constexpr ccColor3B PillNeutral   = { 58, 102, 178 };
+    constexpr ccColor3B PillActive    = { 42, 194, 104 };  // Bright Emerald (Installed / ON)
+    constexpr ccColor3B PillDanger    = { 224, 68, 62 };   // Vivid Coral Red (Not Installed / Stop)
+    constexpr ccColor3B PillBlue      = { 52, 136, 228 };  // Bright Azure
+    constexpr ccColor3B TextWhite     = { 250, 252, 255 };
+    constexpr ccColor3B TextSoft      = { 206, 224, 250 };
+    constexpr ccColor3B TextGold      = { 255, 224, 96 };
+    constexpr ccColor3B TextCyan      = { 146, 232, 255 };
+}
+
+static int estimateReplayRamMB(int seconds) {
+    auto m = Mod::get();
+    double vMbps = static_cast<double>(m->getSettingValue<int64_t>("video-bitrate-mbps"));
+    double aKbps = static_cast<double>(m->getSettingValue<int64_t>("audio-bitrate-kbps"));
+    bool useCQP = (m->getSettingValue<std::string>("rate-control") != "Constant Bitrate (CBR)");
+    std::string enc = m->getSettingValue<std::string>("video-encoder");
+    bool isHevc = (enc == "hevc_nvenc" || enc == "hevc_amf");
+    int tracks = (m->getSettingValue<std::string>("audio-tracks") == "1 Track (Mixed)") ? 1 : 2;
+    double codecFactor = isHevc ? 0.62 : 1.0;
+    double effectiveMbps = (vMbps * (useCQP ? 0.55 : 1.0) * codecFactor) + ((aKbps * tracks) / 1000.0);
+    return std::max(8, static_cast<int>(std::round((seconds * effectiveMbps / 8.0) * 1.06)));
 }
 
 ShadowRecPopup* ShadowRecPopup::create() {
@@ -64,7 +77,7 @@ CCMenuItemSpriteExtra* ShadowRecPopup::createHelpButton(CCPoint pos, SEL_MenuHan
 }
 
 bool ShadowRecPopup::init() {
-    if (!Popup::init(484.f, 326.f, "GJ_square02.png")) return false;
+    if (!Popup::init(484.f, 326.f, "GJ_square01.png")) return false;
     if (!m_mainLayer) return false;
     this->setTitle(Localization::tr("title").c_str());
 
@@ -117,6 +130,17 @@ void ShadowRecPopup::rebuildUI() {
     auto resetBtn = CCMenuItemSpriteExtra::create(resetPill, this, menu_selector(ShadowRecPopup::onResetRecommended));
     resetBtn->setPosition({ 52.f, winSize.height - 19.f });
     menu->addChild(resetBtn);
+
+    // 1-Click Demonlist / Raw Footage Preset (MKV + Direct + 1 Mixed Track + Save on Exit)
+    auto listPill = createPill({ 54.f, 17.f }, NativeTheme::PillDanger, 235);
+    auto listLbl = CCLabelBMFont::create(Localization::isSpanish() ? "MODO RAW" : "RAW LIST", "bigFont.fnt");
+    listLbl->setScale(0.19f / 0.35f);
+    listLbl->setColor(NativeTheme::TextWhite);
+    listLbl->setPosition(listPill->getContentSize() / 2.f);
+    listPill->addChild(listLbl);
+    auto listBtn = CCMenuItemSpriteExtra::create(listPill, this, menu_selector(ShadowRecPopup::onApplyListMode));
+    listBtn->setPosition({ 106.f, winSize.height - 19.f });
+    menu->addChild(listBtn);
 
     // Quick Tutorial / Guide button (Top-Right, next to ESP/ENG)
     auto guidePill = createPill({ 44.f, 17.f }, NativeTheme::PillActive, 235);
@@ -511,9 +535,10 @@ void ShadowRecPopup::rebuildUI() {
     menu->addChild(saveHkBtn);
 
     int curRepSec = static_cast<int>(Mod::get()->getSettingValue<int64_t>("replay-seconds"));
-    auto repSecPill = createPill({ 52.f, 15.f }, NativeTheme::PillBlue, 235);
-    m_repSecBtnLabel = CCLabelBMFont::create(std::format("{}s RAM", curRepSec).c_str(), "bigFont.fnt");
-    m_repSecBtnLabel->setScale(0.19f / 0.35f);
+    int estRamMB = estimateReplayRamMB(curRepSec);
+    auto repSecPill = createPill({ 56.f, 15.f }, NativeTheme::PillBlue, 235);
+    m_repSecBtnLabel = CCLabelBMFont::create(std::format("{}s ~{}M", curRepSec, estRamMB).c_str(), "bigFont.fnt");
+    m_repSecBtnLabel->setScale(0.16f / 0.35f);
     m_repSecBtnLabel->setColor(NativeTheme::TextWhite);
     m_repSecBtnLabel->setPosition(repSecPill->getContentSize() / 2.f);
     repSecPill->addChild(m_repSecBtnLabel);
@@ -696,8 +721,11 @@ void ShadowRecPopup::updateUI(float) {
         nextTextColor = NativeTheme::TextCyan;
         nextBannerColor = { 15, 45, 75 };
     } else {
-        nextStatus = std::format("{} [{}]", Localization::tr("status_rec"), rec.getActiveEncoderTag());
-        nextTextColor = { 255, 110, 110 };
+        uint64_t drops = rec.getDroppedOrPaddedFrames();
+        nextStatus = (drops == 0)
+            ? std::format("{} [{}] - 0 DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag())
+            : std::format("{} [{}] - {} DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag(), drops);
+        nextTextColor = (drops == 0) ? ccColor3B{ 255, 120, 120 } : NativeTheme::TextGold;
         nextBannerColor = { 70, 18, 22 };
     }
 
@@ -930,7 +958,12 @@ void ShadowRecPopup::onCycleReplaySec(CCObject*) {
     else if (cur < 120) next = 120;
     else next = 30;
     Mod::get()->setSettingValue<int64_t>("replay-seconds", next);
-    if (m_repSecBtnLabel) m_repSecBtnLabel->setString(std::format("{}s RAM", next).c_str());
+    int estMB = estimateReplayRamMB(next);
+    if (m_repSecBtnLabel) m_repSecBtnLabel->setString(std::format("{}s ~{}M", next, estMB).c_str());
+    std::string msg = Localization::isSpanish()
+        ? std::format("Buffer: {}s (RAM estimada: ~{} MB)", next, estMB)
+        : std::format("Buffer: {}s (Est. RAM: ~{} MB)", next, estMB);
+    Notification::create(msg, NotificationIcon::Info)->show();
 }
 
 void ShadowRecPopup::onResetRecommended(CCObject*) {
@@ -971,7 +1004,7 @@ void ShadowRecPopup::onResetRecommended(CCObject*) {
             m->setSettingValue<double>("mic-volume", 1.0);
             m->setSettingValue<double>("game-volume", 1.0);
             m->setSettingValue<double>("mic-noise-gate", 0.01);
-            m->setSettingValue<bool>("show-indicator", true);
+            m->setSettingValue<bool>("show-indicator", false);
             SettingsCache::get().refreshAll();
             rebuildUI();
             Notification::create(Localization::tr("reset_done"), NotificationIcon::Success)->show();
@@ -1106,4 +1139,35 @@ void ShadowRecPopup::onCycleQuality(CCObject*) {
     Mod::get()->setSettingValue<std::string>("quality-preset", next);
     rebuildUI();
     Notification::create(Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
+}
+
+void ShadowRecPopup::onApplyListMode(CCObject*) {
+    std::string title = Localization::isSpanish() ? "Modo Raw / Demonlist" : "Raw / Demonlist Mode";
+    std::string body = Localization::isSpanish()
+        ? "Configura el mod para records oficiales:\n- Grabacion Directa (no corta intentos)\n- Formato MKV (a prueba de crasheos)\n- 1 Pista Mezclada (clicks audibles en YouTube)\n- Guardar al salir ON + Microfono ON\n\nActivar ahora?"
+        : "Configures the mod for official records:\n- Direct Recording (never cuts attempts)\n- MKV Format (crash-safe container)\n- 1 Mixed Track (clicks audible on YouTube)\n- Save on Exit ON + Mic ON\n\nApply now?";
+    geode::createQuickPopup(
+        title,
+        body,
+        Localization::tr("cancel"),
+        Localization::tr("confirm"),
+        [this](auto, bool btn2) {
+            if (!btn2) return;
+            auto m = Mod::get();
+            m->setSettingValue<bool>("enabled", true);
+            m->setSettingValue<bool>("replay-buffer-mode", false);
+            m->setSettingValue<std::string>("container-format", "mkv");
+            m->setSettingValue<std::string>("audio-tracks", "1 Track (Mixed)");
+            m->setSettingValue<bool>("record-mic", true);
+            m->setSettingValue<bool>("auto-record-on-enter", true);
+            m->setSettingValue<bool>("save-on-exit", true);
+            m->setSettingValue<bool>("show-indicator", false);
+            SettingsCache::get().refreshAll();
+            rebuildUI();
+            std::string done = Localization::isSpanish()
+                ? "Modo Raw/Demonlist activado (MKV + 1 Pista + Directo)"
+                : "Raw/Demonlist Mode enabled (MKV + 1 Track + Direct)";
+            Notification::create(done, NotificationIcon::Success)->show();
+        }
+    );
 }

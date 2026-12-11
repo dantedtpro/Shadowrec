@@ -8,6 +8,9 @@
 
 using namespace geode::prelude;
 
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E1
+#endif
 #ifndef GL_PIXEL_PACK_BUFFER
 #define GL_PIXEL_PACK_BUFFER 0x88EB
 #endif
@@ -299,15 +302,28 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
     m_useGpuNv12 = useNv12 && initShaderProgram();
     m_pboByteSize = m_useGpuNv12
         ? (static_cast<size_t>(outW) * outH * 3 / 2)
-        : (static_cast<size_t>(srcW) * srcH * 3);
+        : (static_cast<size_t>(srcW) * srcH * 4);
 
     pglGenBuffers(kNumPBOs, m_pbos);
 
-    // Attempt Persistent Coherent Mapped PBOs (ZERO glMapBuffer/glUnmapBuffer & ZERO render-thread memcpy!)
+    // Safely enable Persistent Coherent Mapped PBOs (ZERO glMapBuffer/glUnmapBuffer & ZERO render-thread memcpy!)
     bool persistentSupported = false;
+    if (pglBufferStorage && pglMapBufferRange && pglFenceSync && pglClientWaitSync && pglDeleteSync) {
+        const char* verStr = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+        const char* extStr = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        bool gl44Plus = false;
+        if (verStr && verStr[0] >= '0' && verStr[0] <= '9') {
+            int major = verStr[0] - '0';
+            int minor = (verStr[1] == '.' && verStr[2] >= '0' && verStr[2] <= '9') ? (verStr[2] - '0') : 0;
+            gl44Plus = (major > 4) || (major == 4 && minor >= 4);
+        }
+        bool hasExt = (extStr && std::strstr(extStr, "GL_ARB_buffer_storage") != nullptr);
+        persistentSupported = (gl44Plus || hasExt);
+    }
     m_usePersistent = persistentSupported;
 
     if (m_usePersistent) {
+        while (glGetError() != GL_NO_ERROR) {}
         GLbitfield storageFlags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT | GL_CLIENT_STORAGE_BIT;
         GLbitfield mapFlags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
         for (int i = 0; i < kNumPBOs; ++i) {
@@ -315,8 +331,12 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
             m_pboFences[i] = nullptr;
             pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
             pglBufferStorage(GL_PIXEL_PACK_BUFFER, m_pboByteSize, nullptr, storageFlags);
+            if (glGetError() != GL_NO_ERROR) {
+                m_usePersistent = false;
+                break;
+            }
             m_pboMappedPtr[i] = pglMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, m_pboByteSize, mapFlags);
-            if (!m_pboMappedPtr[i]) {
+            if (!m_pboMappedPtr[i] || glGetError() != GL_NO_ERROR) {
                 m_usePersistent = false;
                 break;
             }
@@ -438,13 +458,14 @@ void VideoCapture::onSwapBuffers() {
     if (dt > 0.25) dt = 0.25;
     m_accumulator += dt;
 
-    double targetInterval = 1.0 / static_cast<double>(rec.getTargetFPS());
+    double targetInterval = 1.0 / static_cast<double>(std::max(1, rec.getTargetFPS()));
     if (m_accumulator < targetInterval) return;
     while (m_accumulator >= targetInterval) m_accumulator -= targetInterval;
 
     // Check minimized & window resize ONLY at target capture rate (not 360x/sec!)
     if (SettingsCache::get().pauseWhenMinimized.load(std::memory_order_relaxed)) {
-        HWND hwnd = WindowFromDC(wglGetCurrentDC());
+        HDC curDc = wglGetCurrentDC();
+        HWND hwnd = curDc ? WindowFromDC(curDc) : nullptr;
         bool minimized = (hwnd && IsIconic(hwnd));
         rec.setMinimizedPaused(minimized);
         if (minimized) return;
@@ -452,7 +473,9 @@ void VideoCapture::onSwapBuffers() {
         rec.setMinimizedPaused(false);
     }
 
-    auto liveSz = CCEGLView::sharedOpenGLView()->getFrameSize();
+    auto* eglView = CCEGLView::sharedOpenGLView();
+    if (!eglView) return;
+    auto liveSz = eglView->getFrameSize();
     int liveW = static_cast<int>(liveSz.width) & ~3;
     int liveH = static_cast<int>(liveSz.height) & ~1;
     if (liveW > 0 && liveH > 0 && (liveW != rec.getSrcWidth() || liveH != rec.getSrcHeight())) {
@@ -470,7 +493,7 @@ void VideoCapture::onSwapBuffers() {
         initGpuResources(srcW, srcH, outW, outH, wantNv12);
         reset();
     }
-    if (!pglBindBuffer) return;
+    if (!pglBindBuffer || m_pbos[0] == 0) return;
 
     int writeIdx = m_pboWriteIndex;
     int readIdx = (m_pboWriteIndex + 1) % kNumPBOs;
@@ -482,7 +505,7 @@ void VideoCapture::onSwapBuffers() {
 
     GLint prevPackAlign = 4;
     glGetIntegerv(GL_PACK_ALIGNMENT, &prevPackAlign);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ALIGNMENT, m_useGpuNv12 ? 1 : 4);
 
     if (m_useGpuNv12 && m_nv12Fbo != 0) {
         int fboW = outW / 4;
@@ -537,9 +560,10 @@ void VideoCapture::onSwapBuffers() {
         glBindTexture(GL_TEXTURE_2D, prevTex2D);
         pglActiveTexture(prevActiveTex);
     } else {
+        // GL_BGRA is native 32-bit aligned GPU DMA on Windows (avoids slow driver RGB24 swizzle)
         glReadBuffer(GL_BACK);
         pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[writeIdx]);
-        glReadPixels(0, 0, srcW, srcH, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        glReadPixels(0, 0, srcW, srcH, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
     }
 
     if (m_usePersistent) {
@@ -559,14 +583,33 @@ void VideoCapture::onSwapBuffers() {
             ++m_pboPrimedCount;
         }
     } else {
+        bool hasFence = (pglFenceSync && pglClientWaitSync && pglDeleteSync);
+        if (hasFence) {
+            if (m_pboFences[writeIdx]) pglDeleteSync(m_pboFences[writeIdx]);
+            m_pboFences[writeIdx] = pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
+
         if (m_pboPrimedCount >= kNumPBOs - 1) {
-            pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[readIdx]);
-            void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
-            if (ptr) {
-                auto frameCopy = rec.acquireFrameBuffer(m_pboByteSize);
-                std::memcpy(frameCopy.data(), ptr, m_pboByteSize);
-                pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-                rec.pushVideoFrame(std::move(frameCopy));
+            bool ready = true;
+            if (hasFence && m_pboFences[readIdx]) {
+                // 0-ns non-blocking poll: never stall GD's render thread waiting on GPU readback!
+                GLenum status = pglClientWaitSync(m_pboFences[readIdx], 0, 0);
+                if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
+                    pglDeleteSync(m_pboFences[readIdx]);
+                    m_pboFences[readIdx] = nullptr;
+                } else {
+                    ready = false;
+                }
+            }
+            if (ready) {
+                pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[readIdx]);
+                void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
+                if (ptr) {
+                    auto frameCopy = rec.acquireFrameBuffer(m_pboByteSize);
+                    std::memcpy(frameCopy.data(), ptr, m_pboByteSize);
+                    pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                    rec.pushVideoFrame(std::move(frameCopy));
+                }
             }
         } else {
             ++m_pboPrimedCount;

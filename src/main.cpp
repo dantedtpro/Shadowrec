@@ -88,6 +88,7 @@ class $modify(ShadowMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
         log::info("ShadowRec: MenuLayer::init safe entry reached");
+        SettingsCache::get().initListeners();
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
             CCNode* btnSpr = CCSprite::create("shadowrec_btn.png"_spr);
@@ -154,7 +155,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, dontCreateObjects)) return false;
+        if (!PlayLayer::init(level, dontCreateObjects) || !level) return false;
         log::info("ShadowRec: PlayLayer::init reached");
         SettingsCache::get().initListeners();
         AudioCapture::get().init();
@@ -225,15 +226,27 @@ class $modify(ShadowPlayLayer, PlayLayer) {
             if (saveMode == "All Attempts" && currentPct >= minPct) shouldKeep = true;
             else if (saveMode == "100% or New Best" && isNewBest && currentPct >= minPct) shouldKeep = true;
 
+            int attNum = std::max(1, static_cast<int>(m_attempts));
+            std::string runPct = (m_fields->m_attemptStartPct > 0)
+                ? std::format("{}-{}%", m_fields->m_attemptStartPct, currentPct)
+                : std::format("{}%", currentPct);
+            std::string smartTag = isNewBest
+                ? std::format("PB_{}_Att{}", runPct, attNum)
+                : std::format("{}_Att{}", runPct, attNum);
+
+            if (!isReplay && (isNewBest || currentPct >= minPct)) {
+                RecorderManager::get().addChapterMarker(
+                    isNewBest ? std::format("New Best {} (Att {})", runPct, attNum)
+                              : std::format("Death {} (Att {})", runPct, attNum)
+                );
+            }
+
             if (isReplay) {
                 if (shouldKeep) {
-                    std::string tag = (m_fields->m_attemptStartPct > 0)
-                        ? std::format("{}-{}%", m_fields->m_attemptStartPct, currentPct)
-                        : std::format("{}%", currentPct);
-                    RecorderManager::get().saveReplayBuffer(tag);
+                    RecorderManager::get().saveReplayBuffer(smartTag);
                 }
             } else if (scope != "Always in GD" && !saveOnExit && m_fields->m_startedByLevelEntry) {
-                RecorderManager::get().stopSession(shouldKeep, std::to_string(currentPct) + "%");
+                RecorderManager::get().stopSession(shouldKeep, smartTag);
                 m_fields->m_startedByLevelEntry = false;
             }
         } else if (scope != "Always in GD" && !isReplay && !saveOnExit && m_fields->m_startedByLevelEntry) {
@@ -266,9 +279,14 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
         if (saveMode == "Manual / Replay Buffer Only") return;
 
+        int attNum = std::max(1, static_cast<int>(m_attempts));
         std::string compTag = (m_fields->m_attemptStartPct > 0)
-            ? std::format("{}-100%", m_fields->m_attemptStartPct)
-            : "100%";
+            ? std::format("{}-100%_Att{}", m_fields->m_attemptStartPct, attNum)
+            : std::format("100%_Att{}", attNum);
+
+        if (!RecorderManager::get().isReplayBufferMode()) {
+            RecorderManager::get().addChapterMarker(std::format("Complete {} (Att {})", compTag, attNum));
+        }
 
         if (RecorderManager::get().isReplayBufferMode()) {
             RecorderManager::get().saveReplayBuffer(compTag);
@@ -302,5 +320,5 @@ class $modify(ShadowPauseLayer, PauseLayer) {
         rightMenu->addChild(btn);
         rightMenu->updateLayout();
     }
-    void onOpenShadowRec(CCObject*) { ShadowRecPopup::create()->show(); }
+    void onOpenShadowRec(CCObject*) { if (auto popup = ShadowRecPopup::create()) popup->show(); }
 };

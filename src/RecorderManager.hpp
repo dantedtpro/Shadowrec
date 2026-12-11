@@ -19,28 +19,14 @@ struct VideoFrameJob {
     std::vector<uint8_t> ownedData;
 };
 
-struct ReplayChunkPool {
-    std::mutex mutex;
-    std::vector<std::vector<uint8_t>*> freeBlocks;
-    static constexpr size_t kMaxPooledBlocks = 512;
-
-    ~ReplayChunkPool() {
-        std::lock_guard lock(mutex);
-        for (auto* p : freeBlocks) delete p;
-        freeBlocks.clear();
-    }
-
-    void clear() {
-        std::lock_guard lock(mutex);
-        for (auto* p : freeBlocks) delete p;
-        freeBlocks.clear();
-        freeBlocks.shrink_to_fit();
-    }
+struct RingChunkMeta {
+    std::chrono::steady_clock::time_point timestamp;
+    uint32_t length = 0;
 };
 
-struct TimedCompressedChunk {
-    std::chrono::steady_clock::time_point timestamp;
-    std::shared_ptr<std::vector<uint8_t>> data;
+struct SessionChapter {
+    int64_t timeMs = 0;
+    std::string title;
 };
 
 class RecorderManager {
@@ -50,6 +36,7 @@ public:
     bool startSession(std::string const& sessionName, int srcWidth, int srcHeight);
     void stopSession(bool keepRecording, std::string const& suffixTag = "");
     bool saveReplayBuffer(std::string const& customTag = "Replay");
+    void addChapterMarker(std::string const& title);
 
     bool isActive() const { return m_active.load(); }
     bool isWriterIdle() const { return !m_writerRunning.load(std::memory_order_acquire); }
@@ -65,6 +52,9 @@ public:
     void handleWindowResize(int newW, int newH);
     size_t getCurrentRamUsageMB() const;
     double getBufferedSeconds() const;
+    uint64_t getDroppedOrPaddedFrames() const {
+        return m_droppedFrames.load(std::memory_order_relaxed) + m_paddedFrames.load(std::memory_order_relaxed);
+    }
     std::string getActiveEncoderTag() const;
     void probeHardwareEncoderAsync();
     bool isFFmpegAvailable() const;
@@ -102,6 +92,8 @@ private:
     std::atomic<bool> m_isReplayBuffer{false};
     std::atomic<bool> m_stopThreads{false};
     std::atomic<bool> m_firstVideoFrameSent{false};
+    std::atomic<uint64_t> m_droppedFrames{0};
+    std::atomic<uint64_t> m_paddedFrames{0};
 
     int m_srcWidth = 0;
     int m_srcHeight = 0;
@@ -145,11 +137,15 @@ private:
     std::deque<std::vector<float>> m_micAudioQueue;
 
     mutable std::mutex m_replayMutex;
-    std::deque<TimedCompressedChunk> m_replayChunks;
-    size_t m_replayBytesUsed = 0;
-    std::shared_ptr<ReplayChunkPool> m_replayPool = std::make_shared<ReplayChunkPool>();
-    std::shared_ptr<std::vector<uint8_t>> acquireReplayChunk(size_t reserveSize);
+    std::vector<uint8_t> m_ringBuf;
+    uint64_t m_ringReadPos = 0;
+    uint64_t m_ringWritePos = 0;
+    std::deque<RingChunkMeta> m_ringMeta;
+    void appendToRingBuffer(const uint8_t* data, size_t len);
 
     std::filesystem::path m_tempFile;
     std::string m_currentSessionName;
+    std::chrono::steady_clock::time_point m_sessionStartTime{};
+    std::mutex m_chaptersMutex;
+    std::vector<SessionChapter> m_chapters;
 };

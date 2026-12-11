@@ -5,16 +5,22 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.0",
+	"version": "v1.0.2",
 	"developer": "ShadowRec",
 	"description": "Ultra-lightweight GPU NV12 screen recorder & smooth Replay Buffer for GD with 2-track audio mixer, noise gate, custom keybinds, and StartPos/New Best auto-saving.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
 	"settings": {
-		"sec-general": {
+		"sec-basic": {
 			"type": "title",
-			"name": "1. General & Language"
+			"name": "1. Basic Setup"
+		},
+		"enabled": {
+			"type": "bool",
+			"name": "Enable ShadowRec",
+			"description": "Master switch to turn the mod on or off.\nRecommended: ON.",
+			"default": true
 		},
 		"language": {
 			"type": "string",
@@ -26,22 +32,6 @@
 				"Espa\u00f1ol"
 			]
 		},
-		"enabled": {
-			"type": "bool",
-			"name": "Enable ShadowRec",
-			"description": "Master switch to turn the mod on or off.\nRecommended: ON.",
-			"default": true
-		},
-		"show-indicator": {
-			"type": "bool",
-			"name": "Show REC / REPLAY Badge",
-			"description": "Shows a small animated dot in the top-left corner while recording.\nRecommended: ON.",
-			"default": true
-		},
-		"sec-capture": {
-			"type": "title",
-			"name": "2. Recording & Replay Buffer"
-		},
 		"replay-buffer-mode": {
 			"type": "bool",
 			"name": "Replay Buffer Mode (smooth RAM)",
@@ -51,16 +41,26 @@
 		"replay-seconds": {
 			"type": "int",
 			"name": "Replay Duration (Seconds)",
-			"description": "How many seconds of gameplay are kept in memory.\nRecommended: 45 seconds.",
+			"description": "Seconds kept in RAM. Approx RAM at 16 Mbps CQP: 30s ~39MB, 45s ~58MB, 60s ~78MB, 120s ~156MB.\nRecommended: 45 seconds.",
 			"default": 45,
 			"min": 10,
 			"max": 300
 		},
-		"auto-replay-on-launch": {
-			"type": "bool",
-			"name": "Auto-Start Replay When GD Opens",
-			"description": "Starts the Replay Buffer automatically as soon as GD launches.\nRecommended: OFF.",
-			"default": false
+		"save-hotkey-combo": {
+			"type": "string",
+			"name": "Save Clip Hotkey",
+			"description": "Key or combo to save a clip (e.g. F9, Ctrl, Shift+F9).\nRecommended: F9.",
+			"default": "F9"
+		},
+		"toggle-rec-hotkey-combo": {
+			"type": "string",
+			"name": "Start / Stop Recording Hotkey",
+			"description": "Key or combo to start or stop recording manually.\nRecommended: F10.",
+			"default": "F10"
+		},
+		"sec-auto": {
+			"type": "title",
+			"name": "2. Level Automation"
 		},
 		"record-scope": {
 			"type": "string",
@@ -111,9 +111,15 @@
 			"description": "Allows automatic recording while in Practice Mode.\nRecommended: OFF.",
 			"default": false
 		},
-		"sec-video": {
+		"auto-replay-on-launch": {
+			"type": "bool",
+			"name": "Auto-Start Replay When GD Opens",
+			"description": "Starts the Replay Buffer automatically as soon as GD launches.\nRecommended: OFF.",
+			"default": false
+		},
+		"sec-media": {
 			"type": "title",
-			"name": "3. Video Quality & Performance"
+			"name": "3. Video & Audio"
 		},
 		"resolution": {
 			"type": "string",
@@ -161,6 +167,106 @@
 				"Quality"
 			]
 		},
+		"container-format": {
+			"type": "string",
+			"name": "Container Format",
+			"description": "mp4 works everywhere (Discord, YouTube, editors). mkv is crash-safe.\nRecommended: mp4.",
+			"default": "mp4",
+			"one-of": [
+				"mp4",
+				"mkv"
+			]
+		},
+		"record-mic": {
+			"type": "bool",
+			"name": "Enable Microphone",
+			"description": "Records your microphone along with Geometry Dash.\nRecommended: ON.",
+			"default": true
+		},
+		"audio-tracks": {
+			"type": "string",
+			"name": "Audio Tracks",
+			"description": "2 Tracks separates Game and Mic for editing. 1 Track mixes them together.\nRecommended: 2 Tracks (Game + Mic Separated).",
+			"default": "2 Tracks (Game + Mic Separated)",
+			"one-of": [
+				"2 Tracks (Game + Mic Separated)",
+				"1 Track (Mixed)"
+			]
+		},
+		"game-volume": {
+			"type": "float",
+			"name": "Game Volume (0.0 - 5.0 = 0% - 500%)",
+			"description": "Adjusts Geometry Dash volume up to 500%.\nRecommended: 1.0 (100%).",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 5.0
+		},
+		"mic-volume": {
+			"type": "float",
+			"name": "Microphone Volume (0.0 - 5.0 = 0% - 500%)",
+			"description": "Adjusts microphone volume up to 500%.\nRecommended: 1.0 (100%).",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 5.0
+		},
+		"mic-noise-gate": {
+			"type": "float",
+			"name": "Microphone Noise Gate",
+			"description": "Mutes quiet background noise when you are not speaking (0.0 = Off).\nRecommended: 0.01.",
+			"default": 0.01,
+			"min": 0.0,
+			"max": 0.2
+		},
+		"mic-device-index": {
+			"type": "int",
+			"name": "Microphone Device (-1 = Default)",
+			"description": "Easier to switch using the < > arrows in the Studio menu.\nRecommended: -1.",
+			"default": -1,
+			"min": -1,
+			"max": 32
+		},
+		"audio-encoder": {
+			"type": "string",
+			"name": "Audio Encoder",
+			"description": "aac is universal for mp4. libopus is ideal for mkv.\nRecommended: aac.",
+			"default": "aac",
+			"one-of": [
+				"aac",
+				"libopus"
+			]
+		},
+		"audio-bitrate-kbps": {
+			"type": "int",
+			"name": "Audio Bitrate (kbps)",
+			"description": "Audio quality per track.\nRecommended: 192 kbps.",
+			"default": 192,
+			"min": 96,
+			"max": 320
+		},
+		"sec-adv": {
+			"type": "title",
+			"name": "4. Advanced & Paths"
+		},
+		"ffmpeg-path": {
+			"type": "file",
+			"name": "Path to ffmpeg.exe",
+			"description": "Select your downloaded ffmpeg.exe here, or leave as 'ffmpeg.exe' if in Windows PATH.\nRecommended: ffmpeg.exe.",
+			"default": "ffmpeg.exe"
+		},
+		"output-dir": {
+			"type": "folder",
+			"name": "Clips Output Folder",
+			"description": "Folder where your videos are saved. Empty = default mod 'clips' folder.\nRecommended: Leave empty.",
+			"default": ""
+		},
+		"max-clips-folder-gb": {
+			"type": "int",
+			"name": "Max Clips Folder Size (GB, 0 = Unlimited)",
+			"description": "Automatically deletes the oldest clips when the folder exceeds this size.\nRecommended: 0 (Unlimited) or 20 GB.",
+			"default": 0,
+			"min": 0,
+			"max": 500
+		},
 		"rate-control": {
 			"type": "string",
 			"name": "Bitrate Mode",
@@ -191,121 +297,11 @@
 			"description": "Pauses both video and audio capture when GD is minimized.\nRecommended: ON.",
 			"default": true
 		},
-		"container-format": {
-			"type": "string",
-			"name": "Container Format",
-			"description": "mp4 works everywhere (Discord, YouTube, editors). mkv is crash-safe.\nRecommended: mp4.",
-			"default": "mp4",
-			"one-of": [
-				"mp4",
-				"mkv"
-			]
-		},
-		"sec-audio": {
-			"type": "title",
-			"name": "4. Audio & Microphone"
-		},
-		"audio-tracks": {
-			"type": "string",
-			"name": "Audio Tracks",
-			"description": "2 Tracks separates Game and Mic for editing. 1 Track mixes them together.\nRecommended: 2 Tracks (Game + Mic Separated).",
-			"default": "2 Tracks (Game + Mic Separated)",
-			"one-of": [
-				"2 Tracks (Game + Mic Separated)",
-				"1 Track (Mixed)"
-			]
-		},
-		"record-mic": {
+		"show-indicator": {
 			"type": "bool",
-			"name": "Enable Microphone",
-			"description": "Records your microphone along with Geometry Dash.\nRecommended: ON.",
-			"default": true
-		},
-		"mic-device-index": {
-			"type": "int",
-			"name": "Microphone Device (-1 = Default)",
-			"description": "Easier to switch using the < > arrows in the Studio menu.\nRecommended: -1.",
-			"default": -1,
-			"min": -1,
-			"max": 32
-		},
-		"game-volume": {
-			"type": "float",
-			"name": "Game Volume (0.0 - 5.0 = 0% - 500%)",
-			"description": "Adjusts Geometry Dash volume up to 500%.\nRecommended: 1.0 (100%).",
-			"default": 1.0,
-			"min": 0.0,
-			"max": 5.0
-		},
-		"mic-volume": {
-			"type": "float",
-			"name": "Microphone Volume (0.0 - 5.0 = 0% - 500%)",
-			"description": "Adjusts microphone volume up to 500%.\nRecommended: 1.0 (100%).",
-			"default": 1.0,
-			"min": 0.0,
-			"max": 5.0
-		},
-		"mic-noise-gate": {
-			"type": "float",
-			"name": "Microphone Noise Gate",
-			"description": "Mutes quiet background noise when you are not speaking (0.0 = Off).\nRecommended: 0.01.",
-			"default": 0.01,
-			"min": 0.0,
-			"max": 0.2
-		},
-		"audio-encoder": {
-			"type": "string",
-			"name": "Audio Encoder",
-			"description": "aac is universal for mp4. libopus is ideal for mkv.\nRecommended: aac.",
-			"default": "aac",
-			"one-of": [
-				"aac",
-				"libopus"
-			]
-		},
-		"audio-bitrate-kbps": {
-			"type": "int",
-			"name": "Audio Bitrate (kbps)",
-			"description": "Audio quality per track.\nRecommended: 192 kbps.",
-			"default": 192,
-			"min": 96,
-			"max": 320
-		},
-		"sec-hotkeys": {
-			"type": "title",
-			"name": "5. Hotkeys & Paths"
-		},
-		"save-hotkey-combo": {
-			"type": "string",
-			"name": "Save Clip Hotkey",
-			"description": "Key or combo to save a clip (e.g. F9, Ctrl, Shift+F9).\nRecommended: F9.",
-			"default": "F9"
-		},
-		"toggle-rec-hotkey-combo": {
-			"type": "string",
-			"name": "Start / Stop Recording Hotkey",
-			"description": "Key or combo to start or stop recording manually.\nRecommended: F10.",
-			"default": "F10"
-		},
-		"ffmpeg-path": {
-			"type": "file",
-			"name": "Path to ffmpeg.exe",
-			"description": "Select your downloaded ffmpeg.exe here, or leave as 'ffmpeg.exe' if in Windows PATH.\nRecommended: ffmpeg.exe.",
-			"default": "ffmpeg.exe"
-		},
-		"output-dir": {
-			"type": "folder",
-			"name": "Clips Output Folder",
-			"description": "Folder where your videos are saved. Empty = default mod 'clips' folder.\nRecommended: Leave empty.",
-			"default": ""
-		},
-		"max-clips-folder-gb": {
-			"type": "int",
-			"name": "Max Clips Folder Size (GB, 0 = Unlimited)",
-			"description": "Automatically deletes the oldest clips when the folder exceeds this size.\nRecommended: 0 (Unlimited) or 20 GB.",
-			"default": 0,
-			"min": 0,
-			"max": 500
+			"name": "Show REC / REPLAY Badge",
+			"description": "Shows a small REC / REPLAY dot in the top-left corner while recording.\nRecommended: OFF (clean screen).",
+			"default": false
 		}
 	},
 	"resources": {
