@@ -73,6 +73,7 @@ bool ShadowRecPopup::init() {
 
     rebuildUI();
     this->schedule(schedule_selector(ShadowRecPopup::updateUI), 0.06f);
+    RecorderManager::get().promptDownloadFFmpegIfMissing();
     return true;
 }
 
@@ -644,7 +645,11 @@ void ShadowRecPopup::updateUI(float) {
     ccColor3B nextTextColor = NativeTheme::TextWhite;
     ccColor3B nextBannerColor = NativeTheme::CardDark;
 
-    if (!nowActive) {
+    if (rec.isDownloadingFFmpeg()) {
+        nextStatus = Localization::tr("status_dl_ffmpeg");
+        nextTextColor = NativeTheme::TextGold;
+        nextBannerColor = { 55, 42, 12 };
+    } else if (!nowActive) {
         nextStatus = Localization::tr("status_idle");
     } else if (rec.isReplayBufferMode()) {
         nextStatus = Localization::isSpanish()

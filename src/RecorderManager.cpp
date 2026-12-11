@@ -62,12 +62,13 @@ static std::filesystem::path resolveFFmpegPath() {
         std::filesystem::path("C:/Program Files/ffmpeg/bin/ffmpeg.exe"),
         std::filesystem::path("C:/Program Files (x86)/ffmpeg/bin/ffmpeg.exe"),
     };
-    if (const char* localApp = std::getenv("LOCALAPPDATA")) {
-        candidates.push_back(std::filesystem::path(localApp) / "Microsoft/WinGet/Links/ffmpeg.exe");
+    char envBuf[MAX_PATH]{};
+    if (GetEnvironmentVariableA("LOCALAPPDATA", envBuf, MAX_PATH) > 0) {
+        candidates.push_back(std::filesystem::path(envBuf) / "Microsoft/WinGet/Links/ffmpeg.exe");
     }
-    if (const char* userProf = std::getenv("USERPROFILE")) {
-        candidates.push_back(std::filesystem::path(userProf) / "scoop/shims/ffmpeg.exe");
-        candidates.push_back(std::filesystem::path(userProf) / "Downloads/ffmpeg.exe");
+    if (GetEnvironmentVariableA("USERPROFILE", envBuf, MAX_PATH) > 0) {
+        candidates.push_back(std::filesystem::path(envBuf) / "scoop/shims/ffmpeg.exe");
+        candidates.push_back(std::filesystem::path(envBuf) / "Downloads/ffmpeg.exe");
     }
 
     for (auto const& c : candidates) {
@@ -138,6 +139,120 @@ static std::string detectGpuCandidateFromGL() {
     if (gpuInfo.find("AMD") != std::string::npos || gpuInfo.find("ATI") != std::string::npos || gpuInfo.find("RADEON") != std::string::npos) return "h264_amf";
     if (gpuInfo.find("INTEL") != std::string::npos) return "h264_qsv";
     return "libx264";
+}
+
+
+bool RecorderManager::isFFmpegAvailable() const {
+    std::error_code ec;
+    auto p = resolveFFmpegPath();
+    if (std::filesystem::exists(p, ec)) return true;
+    char foundBuf[MAX_PATH]{};
+    return SearchPathA(nullptr, p.string().c_str(), nullptr, MAX_PATH, foundBuf, nullptr) > 0;
+}
+
+void RecorderManager::promptDownloadFFmpegIfMissing() {
+    if (isFFmpegAvailable() || isDownloadingFFmpeg()) return;
+    Loader::get()->queueInMainThread([this]() {
+        if (isFFmpegAvailable() || isDownloadingFFmpeg()) return;
+        geode::createQuickPopup(
+            Localization::tr("dl_ffmpeg_title"),
+            Localization::tr("dl_ffmpeg_body"),
+            Localization::tr("cancel"),
+            Localization::tr("dl_ffmpeg_btn"),
+            [this](auto, bool btn2) {
+                if (btn2) {
+                    this->downloadFFmpegAsync();
+                }
+            }
+        );
+    });
+}
+
+void RecorderManager::downloadFFmpegAsync() {
+    if (m_downloadingFFmpeg.exchange(true)) return;
+
+    Loader::get()->queueInMainThread([]() {
+        Notification::create(Localization::tr("dl_ffmpeg_started"), NotificationIcon::Info)->show();
+    });
+
+    std::filesystem::path saveDir = std::filesystem::path(Mod::get()->getSaveDir().string());
+    std::error_code ec;
+    std::filesystem::create_directories(saveDir, ec);
+    std::filesystem::path zipPath = saveDir / "ffmpeg_dl.zip";
+    std::filesystem::path destExe = saveDir / "ffmpeg.exe";
+
+    std::thread([this, zipPath, destExe]() {
+        // Escape single quotes for PowerShell
+        auto psEscape = [](std::string s) {
+            std::string out;
+            out.reserve(s.size() + 8);
+            for (char c : s) {
+                if (c == '\'') out += "''";
+                else out += c;
+            }
+            return out;
+        };
+
+        std::string zEsc = psEscape(zipPath.string());
+        std::string dEsc = psEscape(destExe.string());
+
+        // Download with curl.exe (built into Win10/11, fast) or fallback to Invoke-WebRequest,
+        // then extract ONLY ffmpeg.exe using .NET ZipFile (no wasted disk space).
+        std::string psScript = std::format(
+            "$ProgressPreference='SilentlyContinue';"
+            "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
+            "$u='https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip';"
+            "$z='{}';$d='{}';"
+            "if(Get-Command curl.exe -ErrorAction SilentlyContinue){{ & curl.exe -fL --ssl-no-revoke -o $z $u }}"
+            "else{{ Invoke-WebRequest -Uri $u -OutFile $z -UseBasicParsing }};"
+            "if(-not (Test-Path $z)){{ exit 1 }};"
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem;"
+            "$arc=[System.IO.Compression.ZipFile]::OpenRead($z);"
+            "$entry=$arc.Entries | Where-Object {{ $_.Name -eq 'ffmpeg.exe' }} | Select-Object -First 1;"
+            "if($entry){{ [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$d,$true) }};"
+            "$arc.Dispose();"
+            "Remove-Item $z -Force -ErrorAction SilentlyContinue;"
+            "if(-not (Test-Path $d)){{ exit 2 }}",
+            zEsc, dEsc
+        );
+
+        std::string cmd = std::format("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{}\"", psScript);
+
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+
+        bool success = false;
+        if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) {
+            if (WaitForSingleObject(pi.hProcess, 300000) == WAIT_OBJECT_0) {
+                DWORD exitCode = 1;
+                std::error_code fEc;
+                if (GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0 && std::filesystem::exists(destExe, fEc) && std::filesystem::file_size(destExe, fEc) > 1000000) {
+                    success = true;
+                }
+            } else {
+                TerminateProcess(pi.hProcess, 1);
+            }
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+
+        m_downloadingFFmpeg.store(false, std::memory_order_relaxed);
+
+        if (success) {
+            m_gpuProbeDone.store(false);
+            probeHardwareEncoderAsync();
+            Loader::get()->queueInMainThread([]() {
+                Notification::create(Localization::tr("dl_ffmpeg_done"), NotificationIcon::Success)->show();
+            });
+        } else {
+            Loader::get()->queueInMainThread([]() {
+                Notification::create(Localization::tr("dl_ffmpeg_fail"), NotificationIcon::Error)->show();
+            });
+        }
+    }).detach();
 }
 
 void RecorderManager::probeHardwareEncoderAsync() {
@@ -391,9 +506,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
 
     if (!ok) {
         cleanupHandles();
-        Loader::get()->queueInMainThread([]() {
-            Notification::create(Localization::tr("ffmpeg_missing"), NotificationIcon::Error)->show();
-        });
+        promptDownloadFFmpegIfMissing();
         return false;
     }
 

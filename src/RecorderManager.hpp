@@ -67,6 +67,10 @@ public:
     double getBufferedSeconds() const;
     std::string getActiveEncoderTag() const;
     void probeHardwareEncoderAsync();
+    bool isFFmpegAvailable() const;
+    bool isDownloadingFFmpeg() const { return m_downloadingFFmpeg.load(std::memory_order_relaxed); }
+    void downloadFFmpegAsync();
+    void promptDownloadFFmpegIfMissing();
 
     // Zero-allocation frame buffer recycling pool
     std::vector<uint8_t> acquireFrameBuffer(size_t byteSize);
@@ -107,6 +111,7 @@ private:
     int m_fps = 60;
     std::string m_resolvedEncoder = "libx264";
     std::atomic<bool> m_gpuProbeDone{false};
+    std::atomic<bool> m_downloadingFFmpeg{false};
     std::string m_probedAutoEncoder = "";
     mutable std::mutex m_probeMutex;
 

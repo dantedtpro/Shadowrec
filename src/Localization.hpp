@@ -158,6 +158,18 @@ public:
               "- FPS: Frames per second of the output video.\n\n"
               "Recommended: F9 for Save Clip, F10 for Start/Stop, and 60 FPS.";
 
+        if (key == "dl_ffmpeg_title") return es ? "Instalar FFmpeg (1 Clic)" : "Install FFmpeg (1-Click)";
+        if (key == "dl_ffmpeg_body") return es
+            ? "GD ShadowRec necesita <cy>ffmpeg.exe</c> para grabar con tu GPU.\n\n"
+              "Queres que el mod lo descargue e instale automaticamente en segundo plano? (~90 MB, tarda 15-30s y solo se hace una vez)."
+            : "GD ShadowRec needs <cy>ffmpeg.exe</c> to record with your GPU.\n\n"
+              "Do you want the mod to download and install it automatically in the background? (~90 MB, takes 15-30s, one-time setup).";
+        if (key == "dl_ffmpeg_btn") return es ? "Descargar" : "Download";
+        if (key == "dl_ffmpeg_started") return es ? "Descargando FFmpeg en segundo plano..." : "Downloading FFmpeg in background...";
+        if (key == "dl_ffmpeg_done") return es ? "FFmpeg instalado! Ya podes grabar." : "FFmpeg installed! Ready to record.";
+        if (key == "dl_ffmpeg_fail") return es ? "Error al descargar FFmpeg. Verifica tu internet." : "FFmpeg download failed. Check your internet.";
+        if (key == "status_dl_ffmpeg") return es ? "DESCARGANDO FFMPEG... (15-30s)" : "DOWNLOADING FFMPEG... (15-30s)";
+
         if (key == "guide_btn") return es ? "Guia" : "Guide";
         if (key == "guide_title") return es ? "Guia Rapida - GD ShadowRec" : "Quick Guide - GD ShadowRec";
         if (key == "guide_body") return es

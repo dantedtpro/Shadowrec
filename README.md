@@ -4,7 +4,11 @@
 
 ---
 
-## Descargar FFmpeg (Requisito obligatorio)
+## Instalación de FFmpeg (Automática en 1 clic o Manual)
+
+Al abrir **ShadowRec Studio** por primera vez, si no tenés `ffmpeg.exe` instalado, el mod te ofrece **descargarlo e instalarlo automáticamente en 1 clic** dentro de su propia carpeta (sin salir de Geometry Dash).
+
+### Instalación manual (opcional)
 
 GD ShadowRec utiliza `ffmpeg.exe` para codificar tus videos con aceleración por GPU (NVIDIA, AMD o Intel) o CPU.
 
