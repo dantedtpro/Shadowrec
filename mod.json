@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.3",
+	"version": "v1.0.4",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
@@ -124,7 +124,7 @@
 		"resolution": {
 			"type": "string",
 			"name": "Output Resolution",
-			"description": "Native uses your exact GD window size. Scaling is done on GPU with zero CPU cost.\nRecommended: Native.",
+			"description": "Output video resolution. 'Native (GD Window)' avoids scaling overhead.",
 			"default": "Native",
 			"one-of": [
 				"Native",
@@ -288,8 +288,8 @@
 		"gpu-nv12-shader": {
 			"type": "bool",
 			"name": "GPU NV12 Shader (50% Less Bandwidth)",
-			"description": "Converts RGB to NV12, flips, and scales directly on your GPU.\nRecommended: ON.",
-			"default": true
+			"description": "Experimental (reserved for future OpenGL 3.3+ NV12 shader path; currently uses native 32-bit BGRA DMA).",
+			"default": false
 		},
 		"pause-when-minimized": {
 			"type": "bool",

@@ -30,6 +30,11 @@ RecorderManager::~RecorderManager() {
         CloseHandle(m_ffmpegProc.hThread);
         ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
     }
+    if (m_watchdogThread.joinable()) m_watchdogThread.detach();
+    if (m_videoThread.joinable()) m_videoThread.detach();
+    if (m_gameAudioThread.joinable()) m_gameAudioThread.detach();
+    if (m_micAudioThread.joinable()) m_micAudioThread.detach();
+    if (m_replayReaderThread.joinable()) m_replayReaderThread.detach();
 }
 
 static std::string sanitizeFilename(std::string name) {
@@ -501,7 +506,15 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     sa.lpSecurityDescriptor = nullptr;
 
     hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    auto errLogPath = std::filesystem::path(Mod::get()->getSaveDir().string()) / "ffmpeg_last.log";
+    auto saveDir = std::filesystem::path(Mod::get()->getSaveDir().string());
+    auto errLogPath = saveDir / "ffmpeg_last.log";
+    auto prevLogPath = saveDir / "ffmpeg_prev.log";
+    {
+        std::error_code logEc;
+        if (std::filesystem::exists(errLogPath, logEc)) {
+            std::filesystem::rename(errLogPath, prevLogPath, logEc);
+        }
+    }
     hErrLog = CreateFileA(errLogPath.string().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     if (replayToStdout) {
@@ -564,6 +577,8 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     if (replayToStdout) {
         m_replayReaderThread = std::thread(&RecorderManager::replayStdoutReaderLoop, this);
     }
+    if (m_watchdogThread.joinable()) m_watchdogThread.join();
+    m_watchdogThread = std::thread(&RecorderManager::ffmpegWatchdogLoop, this);
     return true;
 }
 
@@ -653,7 +668,7 @@ void RecorderManager::handleWindowResize(int newW, int newH) {
         int finalH = m_pendingResizeH.load(std::memory_order_relaxed);
         Loader::get()->queueInMainThread([this, sessionCopy, finalW, finalH]() {
             if (m_active.load() && (finalW != m_srcWidth || finalH != m_srcHeight)) {
-                stopSession(true, "Part");
+                stopSession(!m_isReplayBuffer.load(), "Part");
                 VideoCapture::get().reset();
                 startSession(sessionCopy, finalW, finalH);
             }
@@ -711,6 +726,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     }
 
     joinThreadSafely(m_replayReaderThread, m_hStdoutRead);
+    if (m_watchdogThread.joinable()) m_watchdogThread.join();
     cleanupHandles();
 
     { std::lock_guard lock(m_gameAudioMutex); m_gameAudioQueue.clear(); }
@@ -1402,5 +1418,32 @@ void RecorderManager::recoverOrphanedRecordings() {
                 : std::format("Recovered {} recording(s) from previous crash ({})", recoveredCount, lastRecovered),
             NotificationIcon::Warning
         )->show();
+    }
+}
+
+void RecorderManager::ffmpegWatchdogLoop() {
+    while (!m_stopThreads.load(std::memory_order_relaxed)) {
+        HANDLE hProc = m_ffmpegProc.hProcess;
+        if (!hProc) break;
+        DWORD res = WaitForSingleObject(hProc, 250);
+        if (res == WAIT_OBJECT_0) {
+            if (!m_stopThreads.load(std::memory_order_relaxed) && m_active.load(std::memory_order_relaxed) && !m_ffmpegFailed.exchange(true)) {
+                // Cancel blocked ConnectNamedPipe / WriteFile calls immediately
+                if (m_hPipeVideo != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeVideo, nullptr);
+                if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeGameAudio, nullptr);
+                if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeMicAudio, nullptr);
+                Loader::get()->queueInMainThread([this]() {
+                    bool wasRep = m_isReplayBuffer.load();
+                    stopSession(!wasRep, "Interrupted");
+                    Notification::create(
+                        Localization::isSpanish()
+                            ? "FFmpeg se cerro inesperadamente! Revisar ffmpeg_last.log"
+                            : "FFmpeg exited unexpectedly! Check ffmpeg_last.log",
+                        NotificationIcon::Error
+                    )->show();
+                });
+            }
+            break;
+        }
     }
 }

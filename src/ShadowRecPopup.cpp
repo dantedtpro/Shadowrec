@@ -1169,10 +1169,19 @@ void ShadowRecPopup::onApplyListMode(CCObject*) {
             }
             SettingsCache::get().refreshAll();
             rebuildUI();
-            std::string done = Localization::isSpanish()
-                ? "Modo Raw/Demonlist activado (MKV + 1 Pista + Directo)"
-                : "Raw/Demonlist Mode enabled (MKV + 1 Track + Direct)";
-            Notification::create(done, NotificationIcon::Success)->show();
+            bool isCpu = (m->getSettingValue<std::string>("video-encoder") == "libx264")
+                || (RecorderManager::get().getActiveEncoderTag() == "CPU");
+            if (isCpu) {
+                std::string warn = Localization::isSpanish()
+                    ? "Modo RAW activado (aviso: usando CPU libx264, revisa FPS en 1080p60)"
+                    : "RAW Mode enabled (warning: CPU libx264 active, check 1080p60 FPS)";
+                Notification::create(warn, NotificationIcon::Warning)->show();
+            } else {
+                std::string done = Localization::isSpanish()
+                    ? "Modo Raw/Demonlist activado (MKV + 1 Pista + Directo + Quality)"
+                    : "Raw/Demonlist Mode enabled (MKV + 1 Track + Direct + Quality)";
+                Notification::create(done, NotificationIcon::Success)->show();
+            }
         }
     );
 }

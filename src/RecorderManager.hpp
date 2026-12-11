@@ -84,6 +84,7 @@ private:
     void gameAudioWriterLoop();
     void micAudioWriterLoop();
     void replayStdoutReaderLoop();
+    void ffmpegWatchdogLoop();
     void cleanupHandles();
     void trimReplayBuffer();
 
@@ -123,6 +124,7 @@ private:
     std::thread m_gameAudioThread;
     std::thread m_micAudioThread;
     std::thread m_replayReaderThread;
+    std::thread m_watchdogThread;
 
     std::mutex m_poolMutex;
     std::vector<std::vector<uint8_t>> m_framePool;

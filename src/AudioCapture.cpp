@@ -67,8 +67,7 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
 
 static void micNotificationCallback(const ma_device_notification* pNotification) {
     if (!pNotification) return;
-    if (pNotification->type == ma_device_notification_type_stopped ||
-        pNotification->type == ma_device_notification_type_rerouted) {
+    if (pNotification->type == ma_device_notification_type_stopped) {
         AudioCapture::get().markMicStopped();
     }
 }
@@ -268,6 +267,9 @@ void AudioCapture::shutdown() {
 
 void AudioCapture::markMicDataReceived() {
     m_lastMicDataMs.store(GetTickCount64(), std::memory_order_relaxed);
+    if (!m_micRunning.load(std::memory_order_relaxed)) {
+        m_micRunning.store(true, std::memory_order_relaxed);
+    }
 }
 
 void AudioCapture::markMicStopped() {

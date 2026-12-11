@@ -344,6 +344,11 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         }
         PlayLayer::onQuit();
     }
+
+    void onExit() {
+        flushPendingCompleteSave();
+        PlayLayer::onExit();
+    }
 };
 
 class $modify(ShadowPauseLayer, PauseLayer) {
