@@ -28,6 +28,7 @@ static bool isLevelEligibleByScope(GJGameLevel* level) {
 class $modify(ShadowDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
+        return;
         auto& cfg = SettingsCache::get();
         if (!cfg.enabled.load(std::memory_order_relaxed) || cfg.isBindingHotkey.load(std::memory_order_relaxed)) return;
 
@@ -79,7 +80,6 @@ class $modify(ShadowDirector, CCDirector) {
 
 class $modify(ShadowEGLView, CCEGLView) {
     void swapBuffers() {
-        VideoCapture::get().onSwapBuffers();
         CCEGLView::swapBuffers();
     }
 };
@@ -87,15 +87,7 @@ class $modify(ShadowEGLView, CCEGLView) {
 class $modify(ShadowMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
-        log::info("ShadowRec: MenuLayer::init reached safely");
-        SettingsCache::get().initListeners();
-
-        // Defer FMOD, mic, and GPU probe by 0.25s so MenuLayer finishes rendering first
-        this->runAction(CCSequence::create(
-            CCDelayTime::create(0.25f),
-            CCCallFunc::create(this, callfunc_selector(ShadowMenuLayer::deferredInit)),
-            nullptr
-        ));
+        log::info("ShadowRec: MenuLayer::init safe mode reached");
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
             auto spr = CircleButtonSprite::createWithSpriteFrameName("GJ_playBtn2_001.png", 1.f, CircleBaseColor::Pink, CircleBaseSize::MediumAlt);
