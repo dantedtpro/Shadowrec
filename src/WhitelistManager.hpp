@@ -39,12 +39,12 @@ public:
             added = true;
         }
         geode::Mod::get()->setSavedValue("whitelist-levels", list);
-        geode::Mod::get()->saveData();
+        (void)geode::Mod::get()->saveData();
         return added;
     }
 
     static void clearAll() {
         geode::Mod::get()->setSavedValue("whitelist-levels", std::vector<std::string>{});
-        geode::Mod::get()->saveData();
+        (void)geode::Mod::get()->saveData();
     }
 };
