@@ -1,27 +1,43 @@
-# GD ShadowRec
+# GD ShadowRec (Beta v1)
 
-**GD ShadowRec** is an integrated screen recorder and Replay Buffer built natively into Geometry Dash for Windows (Geode SDK v6.1.0 / GD 2.2091). Designed for zero-overhead gameplay capture, it captures OpenGL frames asynchronously and feeds raw video and multi-track audio directly into FFmpeg via Windows Named Pipes without creating intermediate temporary video files on disk during Replay Buffer mode.
+**GD ShadowRec** es un grabador de pantalla y **Replay Buffer estilo OBS** integrado nativamente en **Geometry Dash** (Windows / Geode SDK `v6.1.0` / GD `2.2091`). Diseñado para ofrecer el menor consumo posible de RAM, CPU y FPS, sin modificar el gameplay y con automatización inteligente para tus runs.
 
-## Key Features
+---
 
-### Dual Capture Modes
-* **Direct Recording Mode:** Automatically records attempts or full level sessions in real time and decides whether to keep or discard the recording based on your configured rules (`100% Only`, `100% or New Best`, `All Attempts`, `Manual / Replay Buffer Only`, or **Save on Level Exit**).
-* **RAM Replay Buffer Mode:** Continuously buffers the last *X* seconds (10s to 600s) of uncompressed video and synchronized audio in system memory, governed by a configurable RAM cap (256 MB to 8192 MB). Pressing your custom hotkey combination or beating a level instantly flushes the buffer to an encoded video file without impacting gameplay frame pacing.
+## Descargar FFmpeg (Requisito obligatorio)
 
-### Zero-Stutter OpenGL PBO Pipeline (Up to 240 FPS)
-* Uses double-buffered OpenGL **Pixel Buffer Objects (`GL_PIXEL_PACK_BUFFER`)** hooked directly into `CCEGLView::swapBuffers` to read back the framebuffer asynchronously via DMA, avoiding synchronous `glReadPixels` stalls at frame rates from **30 FPS up to 240 FPS**.
+GD ShadowRec utiliza `ffmpeg.exe` para codificar tus videos con aceleración por GPU (NVIDIA, AMD o Intel) o CPU.
 
-### Multi-Track Audio Engine & Live Mixer
-* **Isolated Game Audio Tap:** Hooks an FMOD DSP directly into Geometry Dash's master channel group (`FMOD_CHANNELCONTROL_DSP_TAIL`) to capture clean, lossless stereo game audio independent of Windows desktop sounds.
-* **Dedicated Microphone Capture:** Uses `miniaudio` at 48 kHz with real-time peak metering, synchronized `0%–200%` gain sliders + direct numeric percentage input for both tracks, hot-swappable device selection, and a built-in **Noise Gate** with threshold preview.
-* **2-Track Export:** Writes Game Audio (`Track 1: Game`) and Microphone Audio (`Track 2: Microphone`) as separate, labeled streams inside `.mp4` or `.mkv` containers, or mixes them into a single track on the fly.
+1. **Descarga directa recomendada (Windows 64-bit - gyan.dev Essentials):**
+   👉 **[Descargar ffmpeg-release-essentials.zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)**
+2. **Página oficial de descargas (alternativa):**
+   👉 **[https://www.gyan.dev/ffmpeg/builds/](https://www.gyan.dev/ffmpeg/builds/)** | **[https://ffmpeg.org/download.html](https://ffmpeg.org/download.html)**
 
-### In-Game Studio UI, Custom Keybind Recorder & Contextual Help
-* **Bilingual Interface (English / Español):** Switch between English and Spanish instantly from the ShadowRec Studio panel or Geode mod settings.
-* **Interactive Keybind Recorder:** Record custom key combinations (e.g., `Ctrl+Shift+R`, `Alt+F9`, `F9`) directly inside the mod UI for both **Save Clip / Replay** and **Start / Stop Recording**.
-* **Contextual `?` Help Popups:** Built-in `?` info buttons next to advanced options explain what each feature does and provide recommended/standard values.
-* **Smart Level Lifecycle & Whitelist Controls:** Configure auto-start on level entry, save-on-level-exit, and per-level whitelist toggles (`REC: ON/OFF`) directly from any level's info page.
+### Cómo instalar FFmpeg en 30 segundos
+1. Descomprimí el archivo `.zip` que descargaste.
+2. Entrá a la carpeta `bin` y copiá `ffmpeg.exe` en una carpeta fija (por ejemplo `C:\ffmpeg\ffmpeg.exe`).
+3. Abrí Geometry Dash → **ShadowRec Studio** → **Ajustes** → **Hotkeys & Paths** → **Path to ffmpeg.exe** y seleccioná tu `ffmpeg.exe` (o dejalo como `ffmpeg.exe` si ya está en el `PATH` de Windows).
 
-## Requirements
+---
+
+## Características Principales
+
+### Rendimiento al Máximo (Nivel OBS)
+* **Pipeline 100% GPU NV12 sin `swscale` (BT.709):** Convierte RGB a NV12, voltea (`vflip`) y escala directamente en tu GPU, y entrega el formato `nv12` nativo directo a NVENC/AMF/QSV sin reconversión en CPU.
+* **PBOs con Mapeo Persistente + Fences sin bloqueo (`GL_ARB_buffer_storage`):** Captura asíncrona de **30 a 240 FPS** con **0 `memcpy` en el hilo principal de GD** y sin frenar los FPS (con fallback automático para GPUs antiguas).
+* **Detección automática de GPU (`Auto (GPU)`):** Detecta y verifica tu placa al abrir el juego para usar **NVENC (NVIDIA)**, **AMF (AMD)** o **QSV (Intel)**, con fallback automático a **CPU (`libx264`)** si los drivers no soportan codificación por hardware.
+* **Calidad Constante (`CQP / CRF`) por defecto:** Reduce el peso de los videos y el consumo de RAM del Replay Buffer entre un **40% y 65%** (~35–55 MB para 45s en 1080p60).
+* **Prioridad inteligente y pausa al minimizar:** FFmpeg corre con prioridad baja (`BELOW_NORMAL`) para que GD siempre tenga prioridad total de CPU, y pausa video + audio sincronizados al minimizar el juego.
+
+### Comodidad pensada para Geometry Dash
+* **Replay Buffer en RAM Zero-Copy (estilo OBS):** Pool de bloques reciclables (`shared_ptr`) que mantiene los últimos *X* segundos (10s a 300s) comprimidos en RAM con **0 fragmentación**, **0 picos de RAM al guardar** y **0 escrituras en disco** hasta que guardás el clip.
+* **Auto-guardado inteligente:** Guarda automáticamente tus **100%**, **New Best**, runs desde **StartPos** (etiquetados como `42-100%`) o al salir del nivel, con fechas legibles (`Nivel_100%_2026-12-11_02-30-00.mp4`).
+* **Whitelist por nivel:** Botón `REC: ON / OFF` directamente en la pantalla de cada nivel.
+* **Mixer de Audio en vivo (2 Pistas o 1 Pista):** Captura limpia del audio de GD (FMOD) + Micrófono (`miniaudio` 48 kHz) con volúmenes hasta **500%**, **Noise Gate suave estilo OBS** (250 ms hold + fade), protección anti-cuelgue sin micrófono, botón de **Mute rápido** y selector de dispositivo en vivo.
+* **Studio bilingüe (Español / English) con Guía integrada:** Botón **Guía** con tutorial paso a paso scrolleable dentro del juego, accesos rápidos para Resolución, FPS, segundos de RAM, Encoder, Calidad, 2/1 Pistas, Práctica, Icono `REC`, botón **Abrir Clips**, atajos personalizables y botón **Recom.** para restaurar los valores óptimos en 1 clic.
+
+---
+
+## Requirements (English)
 * **Geometry Dash** `2.2091` (Windows) with **Geode** `v6.1.0` and `geode.node-ids` (`>=v1.13.0`).
-* **FFmpeg (`ffmpeg.exe`)** with hardware encoder support (e.g., standard Windows builds from gyan.dev or BtbN), configured in the mod's settings.
+* **FFmpeg (`ffmpeg.exe`)**: Download from **[gyan.dev Essentials (Direct ZIP)](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)** or **[ffmpeg.org](https://ffmpeg.org/download.html)** and set its path in the mod settings.

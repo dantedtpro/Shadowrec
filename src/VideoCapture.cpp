@@ -1,7 +1,10 @@
 #include "VideoCapture.hpp"
 #include "RecorderManager.hpp"
+#include "SettingsCache.hpp"
+#include <windows.h>
 #include <GL/gl.h>
 #include <cstring>
+#include <cstdint>
 
 using namespace geode::prelude;
 
@@ -14,65 +17,421 @@ using namespace geode::prelude;
 #ifndef GL_READ_ONLY
 #define GL_READ_ONLY 0x88B8
 #endif
+#ifndef GL_MAP_READ_BIT
+#define GL_MAP_READ_BIT 0x0001
+#endif
+#ifndef GL_MAP_PERSISTENT_BIT
+#define GL_MAP_PERSISTENT_BIT 0x0040
+#endif
+#ifndef GL_MAP_COHERENT_BIT
+#define GL_MAP_COHERENT_BIT 0x0080
+#endif
+#ifndef GL_CLIENT_STORAGE_BIT
+#define GL_CLIENT_STORAGE_BIT 0x0200
+#endif
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#endif
+#ifndef GL_ALREADY_SIGNALED
+#define GL_ALREADY_SIGNALED 0x911A
+#endif
+#ifndef GL_CONDITION_SATISFIED
+#define GL_CONDITION_SATISFIED 0x911C
+#endif
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_FRAMEBUFFER_BINDING
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+#ifndef GL_FRAGMENT_SHADER
+#define GL_FRAGMENT_SHADER 0x8B30
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER 0x8B31
+#endif
+#ifndef GL_COMPILE_STATUS
+#define GL_COMPILE_STATUS 0x8B81
+#endif
+#ifndef GL_LINK_STATUS
+#define GL_LINK_STATUS 0x8B82
+#endif
+#ifndef GL_CURRENT_PROGRAM
+#define GL_CURRENT_PROGRAM 0x8B8D
+#endif
+#ifndef GL_ACTIVE_TEXTURE
+#define GL_ACTIVE_TEXTURE 0x84E0
+#endif
+#ifndef GL_TEXTURE0
+#define GL_TEXTURE0 0x84C0
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
 
+using GLsyncPtr = void*;
 using PFNGLGENBUFFERSPROC = void (APIENTRY*)(GLsizei, GLuint*);
 using PFNGLDELETEBUFFERSPROC = void (APIENTRY*)(GLsizei, const GLuint*);
 using PFNGLBINDBUFFERPROC = void (APIENTRY*)(GLenum, GLuint);
 using PFNGLBUFFERDATAPROC = void (APIENTRY*)(GLenum, ptrdiff_t, const void*, GLenum);
+using PFNGLBUFFERSTORAGEPROC = void (APIENTRY*)(GLenum, ptrdiff_t, const void*, GLbitfield);
 using PFNGLMAPBUFFERPROC = void* (APIENTRY*)(GLenum, GLenum);
+using PFNGLMAPBUFFERRANGEPROC = void* (APIENTRY*)(GLenum, ptrdiff_t, ptrdiff_t, GLbitfield);
 using PFNGLUNMAPBUFFERPROC = GLboolean (APIENTRY*)(GLenum);
+using PFNGLFENCESYNCPROC = GLsyncPtr (APIENTRY*)(GLenum, GLbitfield);
+using PFNGLCLIENTWAITSYNCPROC = GLenum (APIENTRY*)(GLsyncPtr, GLbitfield, uint64_t);
+using PFNGLDELETESYNCPROC = void (APIENTRY*)(GLsyncPtr);
+
+using PFNGLGENFRAMEBUFFERSPROC = void (APIENTRY*)(GLsizei, GLuint*);
+using PFNGLDELETEFRAMEBUFFERSPROC = void (APIENTRY*)(GLsizei, const GLuint*);
+using PFNGLBINDFRAMEBUFFERPROC = void (APIENTRY*)(GLenum, GLuint);
+using PFNGLFRAMEBUFFERTEXTURE2DPROC = void (APIENTRY*)(GLenum, GLenum, GLenum, GLuint, GLint);
+using PFNGLCHECKFRAMEBUFFERSTATUSPROC = GLenum (APIENTRY*)(GLenum);
+
+using PFNGLCREATESHADERPROC = GLuint (APIENTRY*)(GLenum);
+using PFNGLSHADERSOURCEPROC = void (APIENTRY*)(GLuint, GLsizei, const char* const*, const GLint*);
+using PFNGLCOMPILESHADERPROC = void (APIENTRY*)(GLuint);
+using PFNGLGETSHADERIVPROC = void (APIENTRY*)(GLuint, GLenum, GLint*);
+using PFNGLDELETESHADERPROC = void (APIENTRY*)(GLuint);
+using PFNGLCREATEPROGRAMPROC = GLuint (APIENTRY*)();
+using PFNGLATTACHSHADERPROC = void (APIENTRY*)(GLuint, GLuint);
+using PFNGLLINKPROGRAMPROC = void (APIENTRY*)(GLuint);
+using PFNGLGETPROGRAMIVPROC = void (APIENTRY*)(GLuint, GLenum, GLint*);
+using PFNGLDELETEPROGRAMPROC = void (APIENTRY*)(GLuint);
+using PFNGLUSEPROGRAMPROC = void (APIENTRY*)(GLuint);
+using PFNGLGETUNIFORMLOCATIONPROC = GLint (APIENTRY*)(GLuint, const char*);
+using PFNGLUNIFORM1IPROC = void (APIENTRY*)(GLint, GLint);
+using PFNGLUNIFORM2FPROC = void (APIENTRY*)(GLint, GLfloat, GLfloat);
+using PFNGLACTIVETEXTUREPROC = void (APIENTRY*)(GLenum);
 
 static PFNGLGENBUFFERSPROC pglGenBuffers = nullptr;
 static PFNGLDELETEBUFFERSPROC pglDeleteBuffers = nullptr;
 static PFNGLBINDBUFFERPROC pglBindBuffer = nullptr;
 static PFNGLBUFFERDATAPROC pglBufferData = nullptr;
+static PFNGLBUFFERSTORAGEPROC pglBufferStorage = nullptr;
 static PFNGLMAPBUFFERPROC pglMapBuffer = nullptr;
+static PFNGLMAPBUFFERRANGEPROC pglMapBufferRange = nullptr;
 static PFNGLUNMAPBUFFERPROC pglUnmapBuffer = nullptr;
+static PFNGLFENCESYNCPROC pglFenceSync = nullptr;
+static PFNGLCLIENTWAITSYNCPROC pglClientWaitSync = nullptr;
+static PFNGLDELETESYNCPROC pglDeleteSync = nullptr;
 
-static bool loadGLFunctions() {
+static PFNGLGENFRAMEBUFFERSPROC pglGenFramebuffers = nullptr;
+static PFNGLDELETEFRAMEBUFFERSPROC pglDeleteFramebuffers = nullptr;
+static PFNGLBINDFRAMEBUFFERPROC pglBindFramebuffer = nullptr;
+static PFNGLFRAMEBUFFERTEXTURE2DPROC pglFramebufferTexture2D = nullptr;
+static PFNGLCHECKFRAMEBUFFERSTATUSPROC pglCheckFramebufferStatus = nullptr;
+
+static PFNGLCREATESHADERPROC pglCreateShader = nullptr;
+static PFNGLSHADERSOURCEPROC pglShaderSource = nullptr;
+static PFNGLCOMPILESHADERPROC pglCompileShader = nullptr;
+static PFNGLGETSHADERIVPROC pglGetShaderiv = nullptr;
+static PFNGLDELETESHADERPROC pglDeleteShader = nullptr;
+static PFNGLCREATEPROGRAMPROC pglCreateProgram = nullptr;
+static PFNGLATTACHSHADERPROC pglAttachShader = nullptr;
+static PFNGLLINKPROGRAMPROC pglLinkProgram = nullptr;
+static PFNGLGETPROGRAMIVPROC pglGetProgramiv = nullptr;
+static PFNGLDELETEPROGRAMPROC pglDeleteProgram = nullptr;
+static PFNGLUSEPROGRAMPROC pglUseProgram = nullptr;
+static PFNGLGETUNIFORMLOCATIONPROC pglGetUniformLocation = nullptr;
+static PFNGLUNIFORM1IPROC pglUniform1i = nullptr;
+static PFNGLUNIFORM2FPROC pglUniform2f = nullptr;
+static PFNGLACTIVETEXTUREPROC pglActiveTexture = nullptr;
+
+static bool loadPBOFunctions() {
     if (pglGenBuffers) return true;
     pglGenBuffers = reinterpret_cast<PFNGLGENBUFFERSPROC>(wglGetProcAddress("glGenBuffers"));
     pglDeleteBuffers = reinterpret_cast<PFNGLDELETEBUFFERSPROC>(wglGetProcAddress("glDeleteBuffers"));
     pglBindBuffer = reinterpret_cast<PFNGLBINDBUFFERPROC>(wglGetProcAddress("glBindBuffer"));
     pglBufferData = reinterpret_cast<PFNGLBUFFERDATAPROC>(wglGetProcAddress("glBufferData"));
+    pglBufferStorage = reinterpret_cast<PFNGLBUFFERSTORAGEPROC>(wglGetProcAddress("glBufferStorage"));
     pglMapBuffer = reinterpret_cast<PFNGLMAPBUFFERPROC>(wglGetProcAddress("glMapBuffer"));
+    pglMapBufferRange = reinterpret_cast<PFNGLMAPBUFFERRANGEPROC>(wglGetProcAddress("glMapBufferRange"));
     pglUnmapBuffer = reinterpret_cast<PFNGLUNMAPBUFFERPROC>(wglGetProcAddress("glUnmapBuffer"));
+    pglFenceSync = reinterpret_cast<PFNGLFENCESYNCPROC>(wglGetProcAddress("glFenceSync"));
+    pglClientWaitSync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(wglGetProcAddress("glClientWaitSync"));
+    pglDeleteSync = reinterpret_cast<PFNGLDELETESYNCPROC>(wglGetProcAddress("glDeleteSync"));
     return pglGenBuffers && pglDeleteBuffers && pglBindBuffer && pglBufferData && pglMapBuffer && pglUnmapBuffer;
 }
 
-VideoCapture& VideoCapture::get() { static VideoCapture instance; return instance; }
+static bool loadShaderAndFBOFunctions() {
+    if (pglGenFramebuffers) return true;
+    pglGenFramebuffers = reinterpret_cast<PFNGLGENFRAMEBUFFERSPROC>(wglGetProcAddress("glGenFramebuffers"));
+    pglDeleteFramebuffers = reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(wglGetProcAddress("glDeleteFramebuffers"));
+    pglBindFramebuffer = reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(wglGetProcAddress("glBindFramebuffer"));
+    pglFramebufferTexture2D = reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DPROC>(wglGetProcAddress("glFramebufferTexture2D"));
+    pglCheckFramebufferStatus = reinterpret_cast<PFNGLCHECKFRAMEBUFFERSTATUSPROC>(wglGetProcAddress("glCheckFramebufferStatus"));
 
-void VideoCapture::initPBOs(int width, int height) {
-    if (!loadGLFunctions()) return;
-    destroyPBOs();
-    size_t byteSize = static_cast<size_t>(width) * height * 4;
-    pglGenBuffers(2, m_pbos);
-    for (int i = 0; i < 2; ++i) {
-        pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
-        pglBufferData(GL_PIXEL_PACK_BUFFER, byteSize, nullptr, GL_STREAM_READ);
-    }
-    pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    m_pboWidth = width; m_pboHeight = height; m_pboIndex = 0; m_pboPrimed = false;
+    pglCreateShader = reinterpret_cast<PFNGLCREATESHADERPROC>(wglGetProcAddress("glCreateShader"));
+    pglShaderSource = reinterpret_cast<PFNGLSHADERSOURCEPROC>(wglGetProcAddress("glShaderSource"));
+    pglCompileShader = reinterpret_cast<PFNGLCOMPILESHADERPROC>(wglGetProcAddress("glCompileShader"));
+    pglGetShaderiv = reinterpret_cast<PFNGLGETSHADERIVPROC>(wglGetProcAddress("glGetShaderiv"));
+    pglDeleteShader = reinterpret_cast<PFNGLDELETESHADERPROC>(wglGetProcAddress("glDeleteShader"));
+    pglCreateProgram = reinterpret_cast<PFNGLCREATEPROGRAMPROC>(wglGetProcAddress("glCreateProgram"));
+    pglAttachShader = reinterpret_cast<PFNGLATTACHSHADERPROC>(wglGetProcAddress("glAttachShader"));
+    pglLinkProgram = reinterpret_cast<PFNGLLINKPROGRAMPROC>(wglGetProcAddress("glLinkProgram"));
+    pglGetProgramiv = reinterpret_cast<PFNGLGETPROGRAMIVPROC>(wglGetProcAddress("glGetProgramiv"));
+    pglDeleteProgram = reinterpret_cast<PFNGLDELETEPROGRAMPROC>(wglGetProcAddress("glDeleteProgram"));
+    pglUseProgram = reinterpret_cast<PFNGLUSEPROGRAMPROC>(wglGetProcAddress("glUseProgram"));
+    pglGetUniformLocation = reinterpret_cast<PFNGLGETUNIFORMLOCATIONPROC>(wglGetProcAddress("glGetUniformLocation"));
+    pglUniform1i = reinterpret_cast<PFNGLUNIFORM1IPROC>(wglGetProcAddress("glUniform1i"));
+    pglUniform2f = reinterpret_cast<PFNGLUNIFORM2FPROC>(wglGetProcAddress("glUniform2f"));
+    pglActiveTexture = reinterpret_cast<PFNGLACTIVETEXTUREPROC>(wglGetProcAddress("glActiveTexture"));
+
+    return pglGenFramebuffers && pglDeleteFramebuffers && pglBindFramebuffer &&
+           pglFramebufferTexture2D && pglCheckFramebufferStatus &&
+           pglCreateShader && pglShaderSource && pglCompileShader && pglGetShaderiv && pglDeleteShader &&
+           pglCreateProgram && pglAttachShader && pglLinkProgram && pglGetProgramiv && pglDeleteProgram &&
+           pglUseProgram && pglGetUniformLocation && pglUniform1i && pglUniform2f && pglActiveTexture;
 }
 
-void VideoCapture::destroyPBOs() {
-    if (m_pbos[0] != 0 && pglDeleteBuffers) { pglDeleteBuffers(2, m_pbos); m_pbos[0] = m_pbos[1] = 0; }
-    m_pboWidth = 0; m_pboHeight = 0; m_pboPrimed = false;
+static const char* kNv12VertSrc = R"(
+#version 120
+void main() {
+    gl_Position = gl_Vertex;
+}
+)";
+
+static const char* kNv12FragSrc = R"(
+#version 120
+uniform sampler2D uTex;
+uniform vec2 uOutSize;
+
+float rgbToY(vec3 c) {
+    return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) * (219.0 / 255.0) + (16.0 / 255.0);
+}
+
+vec2 rgbToUV(vec3 c) {
+    float u = (-0.114572 * c.r - 0.385428 * c.g + 0.500000 * c.b) * (224.0 / 255.0) + (128.0 / 255.0);
+    float v = ( 0.500000 * c.r - 0.454153 * c.g - 0.045847 * c.b) * (224.0 / 255.0) + (128.0 / 255.0);
+    return vec2(u, v);
+}
+
+void main() {
+    float ox = floor(gl_FragCoord.x);
+    float oy = floor(gl_FragCoord.y);
+    float W = uOutSize.x;
+    float H = uOutSize.y;
+
+    if (oy < H) {
+        float v = 1.0 - (oy + 0.5) / H;
+        float x0 = (ox * 4.0 + 0.5) / W;
+        float x1 = (ox * 4.0 + 1.5) / W;
+        float x2 = (ox * 4.0 + 2.5) / W;
+        float x3 = (ox * 4.0 + 3.5) / W;
+        float y0 = rgbToY(texture2D(uTex, vec2(x0, v)).rgb);
+        float y1 = rgbToY(texture2D(uTex, vec2(x1, v)).rgb);
+        float y2 = rgbToY(texture2D(uTex, vec2(x2, v)).rgb);
+        float y3 = rgbToY(texture2D(uTex, vec2(x3, v)).rgb);
+        gl_FragColor = vec4(y0, y1, y2, y3);
+    } else {
+        float uvRow = oy - H;
+        float v = 1.0 - (uvRow * 2.0 + 1.0) / H;
+        float u0 = (ox * 4.0 + 1.0) / W;
+        float u1 = (ox * 4.0 + 3.0) / W;
+        vec2 uv0 = rgbToUV(texture2D(uTex, vec2(u0, v)).rgb);
+        vec2 uv1 = rgbToUV(texture2D(uTex, vec2(u1, v)).rgb);
+        gl_FragColor = vec4(uv0.x, uv0.y, uv1.x, uv1.y);
+    }
+}
+)";
+
+VideoCapture& VideoCapture::get() { static VideoCapture instance; return instance; }
+
+void VideoCapture::releasePersistentPbo(int index) {
+    if (index >= 0 && index < kNumPBOs) {
+        m_pboInUseByWriter[index].store(false, std::memory_order_release);
+    }
+}
+
+bool VideoCapture::initShaderProgram() {
+    if (m_shaderChecked) return m_shaderAvailable;
+    m_shaderChecked = true;
+    m_shaderAvailable = false;
+
+    if (!loadPBOFunctions() || !loadShaderAndFBOFunctions()) return false;
+
+    GLuint vs = pglCreateShader(GL_VERTEX_SHADER);
+    pglShaderSource(vs, 1, &kNv12VertSrc, nullptr);
+    pglCompileShader(vs);
+    GLint ok = 0;
+    pglGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+    if (!ok) { pglDeleteShader(vs); return false; }
+
+    GLuint fs = pglCreateShader(GL_FRAGMENT_SHADER);
+    pglShaderSource(fs, 1, &kNv12FragSrc, nullptr);
+    pglCompileShader(fs);
+    pglGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+    if (!ok) { pglDeleteShader(vs); pglDeleteShader(fs); return false; }
+
+    GLuint prog = pglCreateProgram();
+    pglAttachShader(prog, vs);
+    pglAttachShader(prog, fs);
+    pglLinkProgram(prog);
+    pglDeleteShader(vs);
+    pglDeleteShader(fs);
+
+    pglGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) { pglDeleteProgram(prog); return false; }
+
+    m_nv12Program = prog;
+    m_uTexLoc = pglGetUniformLocation(prog, "uTex");
+    m_uOutSizeLoc = pglGetUniformLocation(prog, "uOutSize");
+    m_shaderAvailable = (m_uTexLoc >= 0 && m_uOutSizeLoc >= 0);
+    return m_shaderAvailable;
+}
+
+bool VideoCapture::ensureGpuNv12Ready() {
+    if (!Mod::get()->getSettingValue<bool>("gpu-nv12-shader")) return false;
+    return initShaderProgram();
+}
+
+void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool useNv12) {
+    if (!loadPBOFunctions()) return;
+    destroyGpuResources();
+
+    m_useGpuNv12 = useNv12 && initShaderProgram();
+    m_pboByteSize = m_useGpuNv12
+        ? (static_cast<size_t>(outW) * outH * 3 / 2)
+        : (static_cast<size_t>(srcW) * srcH * 3);
+
+    pglGenBuffers(kNumPBOs, m_pbos);
+
+    // Attempt Persistent Coherent Mapped PBOs (ZERO glMapBuffer/glUnmapBuffer & ZERO render-thread memcpy!)
+    bool persistentSupported = (pglBufferStorage != nullptr && pglMapBufferRange != nullptr &&
+                                pglFenceSync != nullptr && pglClientWaitSync != nullptr && pglDeleteSync != nullptr);
+    m_usePersistent = persistentSupported;
+
+    if (m_usePersistent) {
+        GLbitfield storageFlags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT | GL_CLIENT_STORAGE_BIT;
+        GLbitfield mapFlags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        for (int i = 0; i < kNumPBOs; ++i) {
+            m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+            m_pboFences[i] = nullptr;
+            pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
+            pglBufferStorage(GL_PIXEL_PACK_BUFFER, m_pboByteSize, nullptr, storageFlags);
+            m_pboMappedPtr[i] = pglMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, m_pboByteSize, mapFlags);
+            if (!m_pboMappedPtr[i]) {
+                m_usePersistent = false;
+                break;
+            }
+        }
+        if (!m_usePersistent) {
+            // Fallback cleanly to standard PBOs
+            for (int i = 0; i < kNumPBOs; ++i) {
+                if (m_pboMappedPtr[i]) {
+                    pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
+                    pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                    m_pboMappedPtr[i] = nullptr;
+                }
+            }
+            pglDeleteBuffers(kNumPBOs, m_pbos);
+            pglGenBuffers(kNumPBOs, m_pbos);
+        }
+    }
+
+    if (!m_usePersistent) {
+        for (int i = 0; i < kNumPBOs; ++i) {
+            m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+            m_pboMappedPtr[i] = nullptr;
+            m_pboFences[i] = nullptr;
+            pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
+            pglBufferData(GL_PIXEL_PACK_BUFFER, m_pboByteSize, nullptr, GL_STREAM_READ);
+        }
+    }
+    pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+    if (m_useGpuNv12) {
+        GLint prevTex = 0, prevFbo = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
+        glGenTextures(1, &m_srcTex);
+        glBindTexture(GL_TEXTURE_2D, m_srcTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, srcW, srcH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+
+        int fboW = outW / 4;
+        int fboH = outH * 3 / 2;
+        glGenTextures(1, &m_nv12Tex);
+        glBindTexture(GL_TEXTURE_2D, m_nv12Tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fboW, fboH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+        pglGenFramebuffers(1, &m_nv12Fbo);
+        pglBindFramebuffer(GL_FRAMEBUFFER, m_nv12Fbo);
+        pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_nv12Tex, 0);
+
+        if (pglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            m_useGpuNv12 = false;
+        }
+
+        pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+        glBindTexture(GL_TEXTURE_2D, prevTex);
+    }
+
+    m_cachedSrcW = srcW;
+    m_cachedSrcH = srcH;
+    m_cachedOutW = outW;
+    m_cachedOutH = outH;
+    m_pboWriteIndex = 0;
+    m_pboPrimedCount = 0;
+}
+
+void VideoCapture::destroyGpuResources() {
+    if (pglDeleteSync) {
+        for (int i = 0; i < kNumPBOs; ++i) {
+            if (m_pboFences[i]) { pglDeleteSync(m_pboFences[i]); m_pboFences[i] = nullptr; }
+        }
+    }
+    if (m_pbos[0] != 0 && pglDeleteBuffers) {
+        if (m_usePersistent && pglBindBuffer && pglUnmapBuffer) {
+            for (int i = 0; i < kNumPBOs; ++i) {
+                if (m_pboMappedPtr[i]) {
+                    pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
+                    pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                    m_pboMappedPtr[i] = nullptr;
+                }
+                m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+            }
+            pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        }
+        pglDeleteBuffers(kNumPBOs, m_pbos);
+        for (int i = 0; i < kNumPBOs; ++i) m_pbos[i] = 0;
+    }
+    if (m_nv12Fbo != 0 && pglDeleteFramebuffers) {
+        pglDeleteFramebuffers(1, &m_nv12Fbo);
+        m_nv12Fbo = 0;
+    }
+    if (m_nv12Tex != 0) { glDeleteTextures(1, &m_nv12Tex); m_nv12Tex = 0; }
+    if (m_srcTex != 0) { glDeleteTextures(1, &m_srcTex); m_srcTex = 0; }
+    m_cachedSrcW = m_cachedSrcH = m_cachedOutW = m_cachedOutH = 0;
+    m_pboPrimedCount = 0;
+    m_usePersistent = false;
 }
 
 void VideoCapture::reset() {
     m_accumulator = 0.0;
     m_lastFrameTime = std::chrono::steady_clock::now();
-    m_pboPrimed = false;
+    m_pboPrimedCount = 0;
 }
 
 void VideoCapture::onSwapBuffers() {
     auto& rec = RecorderManager::get();
-    if (!rec.isActive()) { if (m_pbos[0] != 0) destroyPBOs(); return; }
-
-    int w = rec.getSrcWidth(); int h = rec.getSrcHeight();
-    if (w != m_pboWidth || h != m_pboHeight || m_pbos[0] == 0) { initPBOs(w, h); reset(); }
-    if (!pglBindBuffer) return;
+    if (!rec.isActive()) {
+        if (m_pbos[0] != 0 && rec.isWriterIdle()) destroyGpuResources();
+        return;
+    }
 
     auto now = std::chrono::steady_clock::now();
     double dt = std::chrono::duration<double>(now - m_lastFrameTime).count();
@@ -84,23 +443,138 @@ void VideoCapture::onSwapBuffers() {
     if (m_accumulator < targetInterval) return;
     while (m_accumulator >= targetInterval) m_accumulator -= targetInterval;
 
-    int nextIndex = (m_pboIndex + 1) % 2;
-    size_t byteSize = static_cast<size_t>(w) * h * 4;
+    // Check minimized & window resize ONLY at target capture rate (not 360x/sec!)
+    if (SettingsCache::get().pauseWhenMinimized.load(std::memory_order_relaxed)) {
+        HWND hwnd = WindowFromDC(wglGetCurrentDC());
+        bool minimized = (hwnd && IsIconic(hwnd));
+        rec.setMinimizedPaused(minimized);
+        if (minimized) return;
+    } else {
+        rec.setMinimizedPaused(false);
+    }
 
-    glReadBuffer(GL_BACK);
-    pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[m_pboIndex]);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    auto liveSz = CCEGLView::sharedOpenGLView()->getFrameSize();
+    int liveW = static_cast<int>(liveSz.width) & ~3;
+    int liveH = static_cast<int>(liveSz.height) & ~1;
+    if (liveW > 0 && liveH > 0 && (liveW != rec.getSrcWidth() || liveH != rec.getSrcHeight())) {
+        rec.handleWindowResize(liveW, liveH);
+        return;
+    }
 
-    if (m_pboPrimed) {
-        pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[nextIndex]);
-        void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
-        if (ptr) {
-            std::vector<uint8_t> frameCopy(byteSize);
-            std::memcpy(frameCopy.data(), ptr, byteSize);
-            pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-            rec.pushVideoFrame(std::move(frameCopy));
+    int srcW = rec.getSrcWidth();
+    int srcH = rec.getSrcHeight();
+    int outW = rec.getOutWidth();
+    int outH = rec.getOutHeight();
+    bool wantNv12 = rec.isNv12Pipeline();
+
+    if (srcW != m_cachedSrcW || srcH != m_cachedSrcH || outW != m_cachedOutW || outH != m_cachedOutH || m_pbos[0] == 0) {
+        initGpuResources(srcW, srcH, outW, outH, wantNv12);
+        reset();
+    }
+    if (!pglBindBuffer) return;
+
+    int writeIdx = m_pboWriteIndex;
+    int readIdx = (m_pboWriteIndex + 1) % kNumPBOs;
+
+    // In persistent mode, skip write if writer thread is still streaming this PBO slot (never stall GD!)
+    if (m_usePersistent && m_pboInUseByWriter[writeIdx].load(std::memory_order_acquire)) {
+        return;
+    }
+
+    GLint prevPackAlign = 4;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &prevPackAlign);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+
+    if (m_useGpuNv12 && m_nv12Fbo != 0) {
+        int fboW = outW / 4;
+        int fboH = outH * 3 / 2;
+
+        GLint prevProgram = 0, prevFbo = 0, prevActiveTex = 0, prevTex2D = 0;
+        GLint prevViewport[4]{0, 0, 0, 0};
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+        pglActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
+
+        GLboolean wasBlend = glIsEnabled(GL_BLEND);
+        GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
+        GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
+
+        glReadBuffer(GL_BACK);
+        glBindTexture(GL_TEXTURE_2D, m_srcTex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, srcW, srcH);
+
+        pglBindFramebuffer(GL_FRAMEBUFFER, m_nv12Fbo);
+        glViewport(0, 0, fboW, fboH);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+
+        pglUseProgram(m_nv12Program);
+        pglUniform1i(m_uTexLoc, 0);
+        pglUniform2f(m_uOutSizeLoc, static_cast<GLfloat>(outW), static_cast<GLfloat>(outH));
+
+        glBegin(GL_QUADS);
+        glVertex2f(-1.0f, -1.0f);
+        glVertex2f( 1.0f, -1.0f);
+        glVertex2f( 1.0f,  1.0f);
+        glVertex2f(-1.0f,  1.0f);
+        glEnd();
+
+        pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[writeIdx]);
+        glReadPixels(0, 0, fboW, fboH, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+        pglUseProgram(prevProgram);
+        pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+        if (wasBlend) glEnable(GL_BLEND);
+        if (wasDepth) glEnable(GL_DEPTH_TEST);
+        if (wasScissor) glEnable(GL_SCISSOR_TEST);
+        if (wasCull) glEnable(GL_CULL_FACE);
+        glBindTexture(GL_TEXTURE_2D, prevTex2D);
+        pglActiveTexture(prevActiveTex);
+    } else {
+        glReadBuffer(GL_BACK);
+        pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[writeIdx]);
+        glReadPixels(0, 0, srcW, srcH, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    }
+
+    if (m_usePersistent) {
+        if (m_pboFences[writeIdx]) pglDeleteSync(m_pboFences[writeIdx]);
+        m_pboFences[writeIdx] = pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+        if (m_pboPrimedCount >= kNumPBOs - 1 && m_pboFences[readIdx] && !m_pboInUseByWriter[readIdx].load(std::memory_order_acquire)) {
+            // 0-nanosecond non-blocking fence poll: ZERO render-thread stall, ZERO memcpy!
+            GLenum status = pglClientWaitSync(m_pboFences[readIdx], 0, 0);
+            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
+                pglDeleteSync(m_pboFences[readIdx]);
+                m_pboFences[readIdx] = nullptr;
+                m_pboInUseByWriter[readIdx].store(true, std::memory_order_release);
+                rec.pushDirectPboFrame(readIdx, m_pboMappedPtr[readIdx], m_pboByteSize);
+            }
+        } else {
+            ++m_pboPrimedCount;
+        }
+    } else {
+        if (m_pboPrimedCount >= kNumPBOs - 1) {
+            pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[readIdx]);
+            void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
+            if (ptr) {
+                auto frameCopy = rec.acquireFrameBuffer(m_pboByteSize);
+                std::memcpy(frameCopy.data(), ptr, m_pboByteSize);
+                pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                rec.pushVideoFrame(std::move(frameCopy));
+            }
+        } else {
+            ++m_pboPrimedCount;
         }
     }
+
     pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    m_pboIndex = nextIndex; m_pboPrimed = true;
+    glPixelStorei(GL_PACK_ALIGNMENT, prevPackAlign);
+    m_pboWriteIndex = (m_pboWriteIndex + 1) % kNumPBOs;
 }

@@ -26,6 +26,9 @@ public:
             return "Num" + std::to_string(vk - VK_NUMPAD0);
         }
         switch (vk) {
+            case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "Ctrl";
+            case VK_SHIFT:   case VK_LSHIFT:   case VK_RSHIFT:   return "Shift";
+            case VK_MENU:    case VK_LMENU:    case VK_RMENU:    return "Alt";
             case VK_SPACE: return "Space";
             case VK_RETURN: return "Enter";
             case VK_TAB: return "Tab";
@@ -56,6 +59,9 @@ public:
     static int nameToVk(std::string name) {
         std::string up = name;
         std::transform(up.begin(), up.end(), up.begin(), ::toupper);
+        if (up == "CTRL" || up == "CONTROL") return VK_CONTROL;
+        if (up == "SHIFT") return VK_SHIFT;
+        if (up == "ALT") return VK_MENU;
         if (up.size() == 1) {
             char c = up[0];
             if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return static_cast<int>(c);
@@ -97,16 +103,30 @@ public:
 
     static ParsedKeybind parseCombo(std::string const& comboStr) {
         ParsedKeybind res;
+        std::vector<std::string> tokens;
         std::stringstream ss(comboStr);
         std::string token;
         while (std::getline(ss, token, '+')) {
-            std::string up = token;
+            if (!token.empty()) tokens.push_back(token);
+        }
+        if (tokens.empty()) return res;
+
+        // If it's a single token (e.g. "Ctrl", "Shift", "Alt", "F9"), treat it directly as mainVk
+        if (tokens.size() == 1) {
+            res.mainVk = nameToVk(tokens[0]);
+            return res;
+        }
+
+        // Otherwise, earlier tokens are modifiers and the last token is mainVk
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            std::string up = tokens[i];
             std::transform(up.begin(), up.end(), up.begin(), ::toupper);
-            if (up == "CTRL" || up == "CONTROL") res.ctrl = true;
-            else if (up == "SHIFT") res.shift = true;
-            else if (up == "ALT") res.alt = true;
+            bool isLast = (i + 1 == tokens.size());
+            if (!isLast && (up == "CTRL" || up == "CONTROL")) res.ctrl = true;
+            else if (!isLast && up == "SHIFT") res.shift = true;
+            else if (!isLast && up == "ALT") res.alt = true;
             else {
-                int vk = nameToVk(token);
+                int vk = nameToVk(tokens[i]);
                 if (vk != 0) res.mainVk = vk;
             }
         }
@@ -120,14 +140,21 @@ public:
         bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
         bool mainDown = (GetAsyncKeyState(kb.mainVk) & 0x8000) != 0;
 
-        return mainDown && (ctrlDown == kb.ctrl) && (shiftDown == kb.shift) && (altDown == kb.alt);
+        if (!mainDown) return false;
+        // If mainVk itself is a modifier, don't require it to be false
+        bool ctrlOk  = (kb.mainVk == VK_CONTROL) ? true : (ctrlDown == kb.ctrl);
+        bool shiftOk = (kb.mainVk == VK_SHIFT)   ? true : (shiftDown == kb.shift);
+        bool altOk   = (kb.mainVk == VK_MENU)    ? true : (altDown == kb.alt);
+        return ctrlOk && shiftOk && altOk;
     }
 
-    static std::string captureCurrentCombo() {
-        bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    // Captures either a combo (Ctrl+Shift+S) immediately, OR a standalone modifier (Ctrl / Shift / Alt) on release
+    static std::string captureCurrentCombo(int& heldModifierMask) {
+        bool ctrlDown  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-        bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        bool altDown   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
+        // First check if any non-modifier key is pressed
         for (int vk = 8; vk <= 254; ++vk) {
             if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
                 vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
@@ -139,6 +166,7 @@ public:
             if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
                 std::string keyName = vkToName(vk);
                 if (!keyName.empty()) {
+                    heldModifierMask = 0;
                     std::string out;
                     if (ctrlDown) out += "Ctrl+";
                     if (shiftDown) out += "Shift+";
@@ -147,6 +175,24 @@ public:
                     return out;
                 }
             }
+        }
+
+        // Track modifiers being held
+        int currentMask = (ctrlDown ? 1 : 0) | (shiftDown ? 2 : 0) | (altDown ? 4 : 0);
+        if (currentMask != 0) {
+            heldModifierMask |= currentMask;
+            return "";
+        }
+
+        // All modifiers released! If user pressed & released modifier(s) without another key, bind that!
+        if (heldModifierMask != 0) {
+            int mask = heldModifierMask;
+            heldModifierMask = 0;
+            std::string out;
+            if (mask & 1) out += (out.empty() ? "" : "+") + std::string("Ctrl");
+            if (mask & 2) out += (out.empty() ? "" : "+") + std::string("Shift");
+            if (mask & 4) out += (out.empty() ? "" : "+") + std::string("Alt");
+            return out;
         }
         return "";
     }

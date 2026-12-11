@@ -12,6 +12,8 @@
 #include "ShadowRecPopup.hpp"
 #include "KeybindUtils.hpp"
 #include "Localization.hpp"
+#include "SettingsCache.hpp"
+#include <format>
 
 using namespace geode::prelude;
 
@@ -26,11 +28,18 @@ static bool isLevelEligibleByScope(GJGameLevel* level) {
 class $modify(ShadowDirector, CCDirector) {
     void drawScene() {
         CCDirector::drawScene();
-        if (!Mod::get()->getSettingValue<bool>("enabled")) return;
+        auto& cfg = SettingsCache::get();
+        if (!cfg.enabled.load(std::memory_order_relaxed) || cfg.isBindingHotkey.load(std::memory_order_relaxed)) return;
+
+        // Throttle Win32 hotkey polling to ~60Hz (zero overhead at 240-360 FPS)
+        static ULONGLONG lastPollMs = 0;
+        ULONGLONG nowMs = GetTickCount64();
+        if (nowMs - lastPollMs < 16) return;
+        lastPollMs = nowMs;
 
         // 1. Save Clip / Replay Combination
         static bool wasSavePressed = false;
-        auto saveKb = KeybindUtils::parseCombo(Mod::get()->getSettingValue<std::string>("save-hotkey-combo"));
+        auto saveKb = cfg.getSaveKeybind();
         bool isSavePressed = KeybindUtils::isComboPressed(saveKb);
         if (isSavePressed && !wasSavePressed) {
             auto& rec = RecorderManager::get();
@@ -49,7 +58,7 @@ class $modify(ShadowDirector, CCDirector) {
 
         // 2. Toggle Start / Stop Recording Combination
         static bool wasTogglePressed = false;
-        auto toggleKb = KeybindUtils::parseCombo(Mod::get()->getSettingValue<std::string>("toggle-rec-hotkey-combo"));
+        auto toggleKb = cfg.getToggleKeybind();
         bool isTogglePressed = KeybindUtils::isComboPressed(toggleKb);
         if (isTogglePressed && !wasTogglePressed) {
             auto& rec = RecorderManager::get();
@@ -78,13 +87,17 @@ class $modify(ShadowEGLView, CCEGLView) {
 class $modify(ShadowMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
+        SettingsCache::get().initListeners();
         AudioCapture::get().init();
+        RecorderManager::get().probeHardwareEncoderAsync();
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
-        if (Mod::get()->getSettingValue<bool>("enabled") && scope == "Always in GD" && !RecorderManager::get().isActive()) {
+        bool autoLaunchReplay = Mod::get()->getSettingValue<bool>("auto-replay-on-launch");
+        if (Mod::get()->getSettingValue<bool>("enabled") && (autoLaunchReplay || scope == "Always in GD") && !RecorderManager::get().isActive()) {
+            if (autoLaunchReplay) Mod::get()->setSettingValue<bool>("replay-buffer-mode", true);
             auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
             VideoCapture::get().reset();
-            RecorderManager::get().startSession("GD_FullSession", static_cast<int>(sz.width), static_cast<int>(sz.height));
+            RecorderManager::get().startSession(autoLaunchReplay ? "GD_Replay" : "GD_FullSession", static_cast<int>(sz.width), static_cast<int>(sz.height));
         }
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
@@ -134,6 +147,7 @@ class $modify(ShadowLevelInfoLayer, LevelInfoLayer) {
 class $modify(ShadowPlayLayer, PlayLayer) {
     struct Fields {
         int m_bestBeforeAttempt = 0;
+        int m_attemptStartPct = 0;
         bool m_startedByLevelEntry = false;
     };
 
@@ -141,6 +155,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         AudioCapture::get().init();
         m_fields->m_bestBeforeAttempt = level->m_normalPercent;
+        m_fields->m_attemptStartPct = this->getCurrentPercentInt();
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");
@@ -157,15 +172,29 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         }
 
         if (Mod::get()->getSettingValue<bool>("show-indicator") && RecorderManager::get().isActive()) {
-            auto badge = CCLabelBMFont::create("● REC", "bigFont.fnt");
-            badge->setScale(0.35f);
-            badge->setColor({ 255, 60, 60 });
-            badge->setOpacity(185);
-            badge->setAnchorPoint({ 0.f, 1.f });
+            bool isRep = RecorderManager::get().isReplayBufferMode();
             auto winSize = CCDirector::sharedDirector()->getWinSize();
-            badge->setPosition({ 8.f, winSize.height - 6.f });
-            badge->setID("rec-indicator"_spr);
-            this->addChild(badge, 999);
+            auto holder = CCNode::create();
+            holder->setID("rec-indicator"_spr);
+            holder->setPosition({ 10.f, winSize.height - 12.f });
+
+            auto dot = CCLayerColor::create(isRep ? ccColor4B{ 80, 210, 255, 220 } : ccColor4B{ 255, 55, 55, 220 }, 6.f, 6.f);
+            dot->setPosition({ 0.f, -3.f });
+            dot->runAction(CCRepeatForever::create(CCSequence::create(
+                CCFadeTo::create(0.6f, 90),
+                CCFadeTo::create(0.6f, 230),
+                nullptr
+            )));
+            holder->addChild(dot);
+
+            auto badge = CCLabelBMFont::create(isRep ? "REPLAY" : "REC", "bigFont.fnt");
+            badge->setScale(0.32f);
+            badge->setColor(isRep ? ccColor3B{ 130, 225, 255 } : ccColor3B{ 255, 80, 80 });
+            badge->setOpacity(210);
+            badge->setAnchorPoint({ 0.f, 0.5f });
+            badge->setPosition({ 10.f, 0.f });
+            holder->addChild(badge);
+            this->addChild(holder, 999);
         }
         return true;
     }
@@ -176,29 +205,37 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
         bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
 
-        // If Save on Exit is active and the recording was started by entering this level, keep recording continuously until exit
-        if (scope != "Always in GD" && !isReplay && !saveOnExit && m_fields->m_startedByLevelEntry) {
-            if (RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
-                int currentPct = this->getCurrentPercentInt();
-                int minPct = static_cast<int>(Mod::get()->getSettingValue<int64_t>("min-percent-save"));
-                auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
+        // Auto-save New Best / All Attempts on death (works for BOTH Replay Buffer and Direct Recording!)
+        if (RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
+            int currentPct = this->getCurrentPercentInt();
+            int minPct = static_cast<int>(Mod::get()->getSettingValue<int64_t>("min-percent-save"));
+            auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
 
-                bool isNewBest = !m_isPracticeMode && (currentPct > m_fields->m_bestBeforeAttempt);
-                if (isNewBest) m_fields->m_bestBeforeAttempt = currentPct;
+            bool isNewBest = !m_isPracticeMode && (currentPct > m_fields->m_bestBeforeAttempt);
+            if (isNewBest) m_fields->m_bestBeforeAttempt = currentPct;
 
-                bool shouldKeep = false;
-                if (saveMode == "All Attempts" && currentPct >= minPct) shouldKeep = true;
-                else if (saveMode == "100% or New Best" && isNewBest && currentPct >= minPct) shouldKeep = true;
+            bool shouldKeep = false;
+            if (saveMode == "All Attempts" && currentPct >= minPct) shouldKeep = true;
+            else if (saveMode == "100% or New Best" && isNewBest && currentPct >= minPct) shouldKeep = true;
 
+            if (isReplay) {
+                if (shouldKeep) {
+                    std::string tag = (m_fields->m_attemptStartPct > 0)
+                        ? std::format("{}-{}%", m_fields->m_attemptStartPct, currentPct)
+                        : std::format("{}%", currentPct);
+                    RecorderManager::get().saveReplayBuffer(tag);
+                }
+            } else if (scope != "Always in GD" && !saveOnExit && m_fields->m_startedByLevelEntry) {
                 RecorderManager::get().stopSession(shouldKeep, std::to_string(currentPct) + "%");
                 m_fields->m_startedByLevelEntry = false;
-            } else {
-                RecorderManager::get().stopSession(false);
-                m_fields->m_startedByLevelEntry = false;
             }
+        } else if (scope != "Always in GD" && !isReplay && !saveOnExit && m_fields->m_startedByLevelEntry) {
+            RecorderManager::get().stopSession(false);
+            m_fields->m_startedByLevelEntry = false;
         }
 
         PlayLayer::resetLevel();
+        m_fields->m_attemptStartPct = this->getCurrentPercentInt();
 
         bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");
         if (scope != "Always in GD" && !isReplay && !saveOnExit && autoEnter && !RecorderManager::get().isActive()) {
@@ -222,10 +259,14 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
         if (saveMode == "Manual / Replay Buffer Only") return;
 
+        std::string compTag = (m_fields->m_attemptStartPct > 0)
+            ? std::format("{}-100%", m_fields->m_attemptStartPct)
+            : "100%";
+
         if (RecorderManager::get().isReplayBufferMode()) {
-            RecorderManager::get().saveReplayBuffer("100%");
+            RecorderManager::get().saveReplayBuffer(compTag);
         } else if (scope != "Always in GD" && m_fields->m_startedByLevelEntry) {
-            RecorderManager::get().stopSession(true, "100%");
+            RecorderManager::get().stopSession(true, compTag);
             m_fields->m_startedByLevelEntry = false;
         }
     }

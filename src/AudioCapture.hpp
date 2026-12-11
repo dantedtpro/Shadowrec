@@ -1,6 +1,7 @@
 #pragma once
 #include <Geode/Geode.hpp>
 #include <vector>
+#include <atomic>
 #include <string>
 
 struct AudioDeviceInfo {
@@ -17,6 +18,7 @@ public:
     void shutdown();
 
     int getGameSampleRate() const { return m_gameSampleRate; }
+    bool isMicDeviceRunning() const { return m_micRunning.load(std::memory_order_relaxed); }
     std::vector<AudioDeviceInfo> getAvailableMicrophones();
     std::string getCurrentMicName() const { return m_currentMicName; }
     float getMicPeakLevel() const;
@@ -29,6 +31,7 @@ private:
 
     int m_gameSampleRate = 48000;
     bool m_initialized = false;
+    std::atomic<bool> m_micRunning{false};
     std::string m_currentMicName = "Windows Default";
     void* m_dspPtr = nullptr;
     void* m_maContext = nullptr;

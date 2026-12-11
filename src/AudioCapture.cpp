@@ -6,6 +6,7 @@
 #include "AudioCapture.hpp"
 #include "RecorderManager.hpp"
 #include "Localization.hpp"
+#include "SettingsCache.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -28,12 +29,14 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
     if (outchannels) *outchannels = inchannels;
     if (inchannels < 2) return FMOD_OK;
 
-    float gameVol = static_cast<float>(Mod::get()->getSettingValue<double>("game-volume"));
+    auto& cfg = SettingsCache::get();
+    float gameVol = cfg.gameVolume.load(std::memory_order_relaxed);
     float maxPeak = 0.0f;
 
     auto& rec = RecorderManager::get();
     if (rec.isActive()) {
-        std::vector<float> stereo(length * 2);
+        thread_local std::vector<float> stereo;
+        stereo.resize(static_cast<size_t>(length) * 2);
         for (unsigned int i = 0; i < length; ++i) {
             float l = std::clamp(inbuffer[i * inchannels] * gameVol, -1.0f, 1.0f);
             float r = std::clamp(inbuffer[i * inchannels + 1] * gameVol, -1.0f, 1.0f);
@@ -43,8 +46,13 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
         }
         rec.pushGameAudio(stereo.data(), stereo.size());
 
-        if (!Mod::get()->getSettingValue<bool>("record-mic")) {
-            std::vector<float> silence(length, 0.0f);
+        if (!cfg.recordMic.load(std::memory_order_relaxed) || !AudioCapture::get().isMicDeviceRunning()) {
+            int gameRate = std::max(8000, AudioCapture::get().getGameSampleRate());
+            size_t micFrames = (gameRate == 48000)
+                ? static_cast<size_t>(length)
+                : std::max<size_t>(1, static_cast<size_t>(static_cast<double>(length) * 48000.0 / static_cast<double>(gameRate)));
+            thread_local std::vector<float> silence;
+            silence.assign(micFrames * 2, 0.0f);
             rec.pushMicAudio(silence.data(), silence.size());
         }
     } else {
@@ -60,8 +68,9 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
 static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 frameCount) {
     if (!pInput) return;
 
-    float micVol = static_cast<float>(Mod::get()->getSettingValue<double>("mic-volume"));
-    float gateThreshold = static_cast<float>(Mod::get()->getSettingValue<double>("mic-noise-gate"));
+    auto& cfg = SettingsCache::get();
+    float micVol = cfg.micVolume.load(std::memory_order_relaxed);
+    float gateThreshold = cfg.micNoiseGate.load(std::memory_order_relaxed);
     const float* in = static_cast<const float*>(pInput);
 
     float blockPeak = 0.0f;
@@ -69,18 +78,45 @@ static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 fra
         blockPeak = std::max(blockPeak, std::abs(in[i]));
     }
 
-    bool micEnabled = Mod::get()->getSettingValue<bool>("record-mic");
-    bool gateOpen = micEnabled && (blockPeak >= gateThreshold);
-    s_micPeakShared.store(gateOpen ? std::min(1.0f, blockPeak * micVol) : 0.0f);
+    bool micEnabled = cfg.recordMic.load(std::memory_order_relaxed);
+
+    // Smooth OBS-style Noise Gate: 250ms hold + gentle release fade (zero clicks or chopped word endings)
+    thread_local int holdFramesLeft = 0;
+    thread_local float gateGain = 0.0f;
+    constexpr int kHoldFrames = 12000; // 250 ms @ 48 kHz
+    constexpr float kAttackStep = 1.0f / 240.0f;  // ~5 ms attack
+    constexpr float kReleaseStep = 1.0f / 4800.0f; // ~100 ms release
+
+    bool aboveThreshold = micEnabled && (gateThreshold <= 0.0001f || blockPeak >= gateThreshold);
+    if (aboveThreshold) {
+        holdFramesLeft = kHoldFrames;
+    } else if (holdFramesLeft > 0) {
+        holdFramesLeft = std::max(0, holdFramesLeft - static_cast<int>(frameCount));
+    }
+
+    bool gateActive = micEnabled && (aboveThreshold || holdFramesLeft > 0);
+    s_micPeakShared.store((gateActive || gateGain > 0.01f) ? std::min(1.0f, blockPeak * micVol) : 0.0f);
 
     auto& rec = RecorderManager::get();
     if (!rec.isActive() || !micEnabled) return;
 
-    std::vector<float> processed(frameCount, 0.0f);
-    if (gateOpen) {
-        for (ma_uint32 i = 0; i < frameCount; ++i) {
-            processed[i] = std::clamp(in[i] * micVol, -1.0f, 1.0f);
+    // Duplicate mono mic into stereo (matches FFmpeg -ac 2) using zero-allocation thread_local buffer
+    thread_local std::vector<float> processed;
+    processed.resize(static_cast<size_t>(frameCount) * 2);
+    for (ma_uint32 i = 0; i < frameCount; ++i) {
+        if (gateActive) {
+            gateGain = std::min(1.0f, gateGain + kAttackStep);
+        } else {
+            gateGain = std::max(0.0f, gateGain - kReleaseStep);
         }
+        float s = 0.0f;
+        if (gateGain > 0.0001f) {
+            float boosted = in[i] * micVol * gateGain;
+            // Smooth tanh soft-limiter above 0.85 so screams never harshly clip
+            s = (std::abs(boosted) > 0.85f) ? std::tanh(boosted) : boosted;
+        }
+        processed[i * 2] = s;
+        processed[i * 2 + 1] = s;
     }
     rec.pushMicAudio(processed.data(), processed.size());
 }
@@ -141,6 +177,7 @@ std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
 }
 
 void AudioCapture::initMicrophone() {
+    m_micRunning.store(false, std::memory_order_relaxed);
     if (m_maDevice) {
         auto* oldDev = static_cast<ma_device*>(m_maDevice);
         ma_device_uninit(oldDev);
@@ -182,11 +219,13 @@ void AudioCapture::initMicrophone() {
     if (ma_device_init(ctx, &config, device) != MA_SUCCESS) { delete device; return; }
     if (ma_device_start(device) != MA_SUCCESS) { ma_device_uninit(device); delete device; return; }
     m_maDevice = device;
+    m_micRunning.store(true, std::memory_order_relaxed);
 }
 
 void AudioCapture::restartMicrophone() { initMicrophone(); }
 
 void AudioCapture::shutdown() {
+    m_micRunning.store(false, std::memory_order_relaxed);
     if (m_maDevice) {
         auto* device = static_cast<ma_device*>(m_maDevice);
         ma_device_uninit(device);
