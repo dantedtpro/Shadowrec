@@ -1,4 +1,7 @@
 # Changelog
+## v1.4.8
+- Extra tracks: EXE button opens a file dialog; full paths are accepted.
+- Loopback: stream flags changed to match Microsoft's sample, better process-root selection, error code shown in the mixer.
 ## v1.4.7
 - In-game help and guide now explain the extra tracks.
 ## v1.4.6

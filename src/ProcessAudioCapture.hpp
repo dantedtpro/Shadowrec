@@ -6,6 +6,7 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include <functional>
 #include <vector>
 #include <algorithm>
 #include <cstdint>
@@ -31,6 +32,13 @@ public:
     static bool isSupported();
     // Processes owning a visible window (deduplicated by exe name), for the UI picker.
     static std::vector<AudioProcessCandidate> listCandidates();
+    // Accepts "Discord", "Discord.exe" or a full path (quotes allowed). Returns just the .exe file name.
+    static std::string exeFileName(std::string value);
+    // Windows "open file" dialog on its own thread; `done` gets the chosen full path (not called on cancel).
+    static void pickExe(HWND owner, std::function<void(std::string)> done);
+    // Why it is not attached: 0 = no error yet, 1 = process not running, 2 = activation, 3 = Initialize, 4 = start.
+    int errorStage() const { return m_stage.load(std::memory_order_relaxed); }
+    unsigned long errorCode() const { return m_hr.load(std::memory_order_relaxed); }
 
     // exeName: "Discord" or "Discord.exe" (case-insensitive). The whole process tree of the root process is captured.
     void configure(std::string exeName, std::string title);
@@ -63,6 +71,8 @@ private:
     HANDLE m_dataEvt = nullptr;
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_attached{false};
+    std::atomic<int> m_stage{0};
+    std::atomic<unsigned long> m_hr{0};
     std::atomic<float> m_peak{0.0f};
     std::atomic<float> const* m_volume = nullptr;
     std::atomic<uint64_t> m_drops{0};

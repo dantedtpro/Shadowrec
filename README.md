@@ -43,4 +43,4 @@ When opening ShadowRec Studio for the first time, if `ffmpeg.exe` is not detecte
 - Always validate a new setup with a test run (and keep OBS as backup) before an official record.
 
 ## Extra audio tracks (per application)
-In the ShadowRec menu press `+ TRACKS`: pick each app with `APP` (cycles through open windows), switch the track on/off and set its volume (live). Apps hidden in the tray are not listed: type the `.exe` in Settings > Extra Track 1/2/3, where you can also set the track name. Each app is recorded as its own track. Requires Windows 10 version 2004 or newer. App and on/off changes take effect when a new recording starts. If the app is closed the track stays silent.
+In the ShadowRec menu press `+ TRACKS`: pick each program with `EXE` (file dialog), switch the track on/off and set its volume (live). You can also type the name or full path in Settings > Extra Track 1/2/3, where you can also set the track name. Each app is recorded as its own track. Requires Windows 10 version 2004 or newer. App and on/off changes take effect when a new recording starts. If the app is closed the track stays silent.

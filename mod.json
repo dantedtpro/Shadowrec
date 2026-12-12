@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.4.7",
+	"version": "v1.4.8",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
@@ -210,7 +210,7 @@
 		"extra1-process": {
 			"type": "string",
 			"name": "Extra Track 1: Application (.exe)",
-			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"description": "Name or full path of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
 			"default": ""
 		},
 		"extra1-name": {
@@ -236,7 +236,7 @@
 		"extra2-process": {
 			"type": "string",
 			"name": "Extra Track 2: Application (.exe)",
-			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"description": "Name or full path of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
 			"default": ""
 		},
 		"extra2-name": {
@@ -262,7 +262,7 @@
 		"extra3-process": {
 			"type": "string",
 			"name": "Extra Track 3: Application (.exe)",
-			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"description": "Name or full path of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
 			"default": ""
 		},
 		"extra3-name": {

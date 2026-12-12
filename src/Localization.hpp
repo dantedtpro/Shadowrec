@@ -112,12 +112,12 @@ public:
             ? "Controla el volumen del Juego (Pista 1) y de tu Microfono (Pista 2) hasta 500%.\n\n"
               "- Flechas (< >): Cambia de microfono.\n"
               "- Filtro (Gate): Silencia ruidos de fondo cuando no hablas.\n"
-              "- + PISTAS: graba otras apps (APP elige, I/O activa). Aplica en la proxima grabacion.\n\n"
+              "- + PISTAS: graba otras apps (EXE elige el programa, I/O activa). Aplica en la proxima grabacion.\n\n"
               "Recomendado: Juego 85-100%, Mic 100-150%, Filtro 0.01 o 0.02."
             : "Controls Game (Track 1) and Microphone (Track 2) volume up to 500%.\n\n"
               "- Arrows (< >): Switch microphone.\n"
               "- Gate: Mutes quiet background noise when you aren't speaking.\n"
-              "- + TRACKS: record other apps (APP picks, I/O toggles). Applies to the next recording.\n\n"
+              "- + TRACKS: record other apps (EXE picks the program, I/O toggles). Applies to the next recording.\n\n"
               "Recommended: Game 85-100%, Mic 100-150%, Gate 0.01 or 0.02.";
 
         if (key == "help_scope_title") return es ? "Alcance de Grabacion" : "Recording Scope";

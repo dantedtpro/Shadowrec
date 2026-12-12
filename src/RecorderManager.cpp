@@ -599,6 +599,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
             std::string exe = mod->getSettingValue<std::string>(key + "process");
             while (!exe.empty() && (exe.back() == ' ' || exe.back() == '\t')) exe.pop_back();
             while (!exe.empty() && (exe.front() == ' ' || exe.front() == '\t')) exe.erase(exe.begin());
+            exe = ExtraAudioTrack::exeFileName(exe);
             if (exe.empty()) { enabledWithoutApp = true; log::warn("Extra Track {} is enabled but has no application set", i + 1); continue; }
             if (!ExtraAudioTrack::isSupported()) { wantedButUnsupported = true; continue; }
             std::string pipeName = std::format(R"(\\.\pipe\gd_shadowrec_x{}_{}_{})", i, pid, sid);

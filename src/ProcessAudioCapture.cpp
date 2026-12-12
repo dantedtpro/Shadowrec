@@ -2,6 +2,7 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <tlhelp32.h>
+#include <commdlg.h>
 #include <propidl.h>
 #include <algorithm>
 #include <chrono>
@@ -66,11 +67,21 @@ DWORD findRootPid(std::string const& exe) {
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
-    DWORD root = 0;
+    std::map<DWORD, int> treeSize;
     for (auto const& [pid, parent] : matches) {
-        if (!matches.count(parent)) { root = pid; break; }
+        DWORD top = pid;
+        for (int depth = 0; depth < 32; ++depth) { // bounded: PIDs can be reused and form loops
+            DWORD up = matches[top];
+            if (up == top || !matches.count(up)) break;
+            top = up;
+        }
+        ++treeSize[top];
     }
-    if (!root && !matches.empty()) root = matches.begin()->first;
+    DWORD root = 0;
+    int best = 0;
+    for (auto const& [pid, count] : treeSize) {
+        if (count > best) { root = pid; best = count; }
+    }
     return root;
 }
 
@@ -153,8 +164,46 @@ std::vector<AudioProcessCandidate> ExtraAudioTrack::listCandidates() {
     return out;
 }
 
+std::string ExtraAudioTrack::exeFileName(std::string value) {
+    value.erase(std::remove(value.begin(), value.end(), '"'), value.end());
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.pop_back();
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.erase(value.begin());
+    if (value.empty()) return value;
+    size_t slash = value.find_last_of("\\/");
+    std::string name = slash == std::string::npos ? value : value.substr(slash + 1);
+    // Discord-style shortcuts point to Update.exe: the real process is named after its folder
+    if (slash != std::string::npos && slash > 0 && _stricmp(name.c_str(), "Update.exe") == 0) {
+        size_t prev = value.find_last_of("\\/", slash - 1);
+        if (prev != std::string::npos) name = value.substr(prev + 1, slash - prev - 1) + ".exe";
+    }
+    if (name.size() < 4 || _stricmp(name.c_str() + name.size() - 4, ".exe") != 0) name += ".exe";
+    return name;
+}
+
+void ExtraAudioTrack::pickExe(HWND owner, std::function<void(std::string)> done) {
+    static std::atomic<bool> open{false};
+    if (open.exchange(true)) return;
+    std::thread([owner, done = std::move(done)]() {
+        bool comOk = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        HMODULE lib = LoadLibraryW(L"comdlg32.dll");
+        auto fn = lib ? reinterpret_cast<decltype(&::GetOpenFileNameW)>(GetProcAddress(lib, "GetOpenFileNameW")) : nullptr;
+        wchar_t path[1024]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = L"Programs (*.exe)\0*.exe\0";
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = 1024;
+        // NOCHANGEDIR: the dialog must not move the game's working directory
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+        if (fn && fn(&ofn)) done(narrow(path));
+        if (comOk) CoUninitialize();
+        open.store(false);
+    }).detach();
+}
+
 void ExtraAudioTrack::configure(std::string exeName, std::string title) {
-    m_exe = std::move(exeName);
+    m_exe = exeFileName(std::move(exeName));
     m_title = std::move(title);
 }
 
@@ -168,6 +217,8 @@ bool ExtraAudioTrack::start(HANDLE pipe, std::atomic<bool> const* gate) {
     m_drops.store(0);
     m_silence.store(0);
     m_attached.store(false);
+    m_stage.store(0);
+    m_hr.store(0);
     m_stop.store(false);
     m_stopEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     m_dataEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -204,6 +255,7 @@ void ExtraAudioTrack::captureLoop() {
     bool comOk = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     while (!m_stop.load()) {
         DWORD pid = findRootPid(m_exe);
+        if (pid == 0) m_stage.store(1);
         if (pid == 0 || !captureSession(pid)) {
             m_attached.store(false);
             // App not running / activation failed: keep retrying; the writer emits silence meanwhile (no desync)
@@ -235,6 +287,7 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
     IActivateAudioInterfaceAsyncOperation* op = nullptr;
     HRESULT hr = activate(L"VAD\\Process_Loopback", __uuidof(IAudioClient), &pv, handler, &op);
     IAudioClient* client = nullptr;
+    HRESULT actResult = hr;
     if (SUCCEEDED(hr) && op) {
         if (WaitForSingleObject(hActEvt, 5000) == WAIT_OBJECT_0) {
             HRESULT actHr = E_FAIL;
@@ -243,12 +296,15 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
                 unk->QueryInterface(__uuidof(IAudioClient), reinterpret_cast<void**>(&client));
             }
             safeRelease(unk);
+            actResult = actHr;
+        } else {
+            actResult = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
         }
     }
     safeRelease(op);
     handler->Release();
     CloseHandle(hActEvt);
-    if (!client) return false;
+    if (!client) { m_stage.store(2); m_hr.store(static_cast<unsigned long>(actResult)); return false; }
 
     // float32 48k stereo = exactly what the f32le FFmpeg pipe expects. [I] needs real-hardware validation.
     WAVEFORMATEX wf{};
@@ -258,10 +314,12 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
     wf.wBitsPerSample = 32;
     wf.nBlockAlign = 8;
     wf.nAvgBytesPerSec = 48000 * 8;
-    const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST;
+    const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
     hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000 /*200 ms*/, 0, &wf, nullptr);
     if (FAILED(hr)) {
         // Format rejected: give up this attempt (captureLoop retries every 1.5 s and the track stays silent meanwhile).
+        m_stage.store(3);
+        m_hr.store(static_cast<unsigned long>(hr));
         safeRelease(client);
         return false;
     }
@@ -271,6 +329,7 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
     if (!hCapEvt || FAILED(client->SetEventHandle(hCapEvt)) ||
         FAILED(client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&cap))) || !cap ||
         FAILED(client->Start())) {
+        m_stage.store(4);
         safeRelease(cap);
         safeRelease(client);
         if (hCapEvt) CloseHandle(hCapEvt);
@@ -279,6 +338,7 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
 
     HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
     m_attached.store(true);
+    m_stage.store(0);
     std::vector<float> conv;
     float runPeak = 0.0f;
     bool lost = false;

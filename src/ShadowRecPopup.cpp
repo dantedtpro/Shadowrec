@@ -46,7 +46,7 @@ static int enabledExtraCount() {
     return n;
 }
 
-// Mixer for the per-application tracks: one row per track (pick app, on/off, volume, meter).
+// Mixer for the per-application tracks: one row per track (pick .exe, on/off, volume, meter).
 class ExtraMixerPopup : public geode::Popup {
     CCLayerColor* m_meter[3] = {};
     CCLabelBMFont* m_status[3] = {};
@@ -72,7 +72,7 @@ class ExtraMixerPopup : public geode::Popup {
             m_name[i] = label;
             refreshName(i);
 
-            auto appBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("APP"), this, menu_selector(ExtraMixerPopup::onPickApp));
+            auto appBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("EXE"), this, menu_selector(ExtraMixerPopup::onPickApp));
             appBtn->setScale(0.5f);
             appBtn->m_baseScale = 0.5f;
             appBtn->setTag(i);
@@ -124,29 +124,21 @@ class ExtraMixerPopup : public geode::Popup {
     void refreshName(int i) {
         auto key = std::format("extra{}-", i + 1);
         auto name = Mod::get()->getSettingValue<std::string>(key + "name");
-        if (name.empty()) name = Mod::get()->getSettingValue<std::string>(key + "process");
-        if (name.empty()) name = Localization::isSpanish() ? "(elegi con APP)" : "(pick with APP)";
+        if (name.empty()) name = ExtraAudioTrack::exeFileName(Mod::get()->getSettingValue<std::string>(key + "process"));
+        if (name.empty()) name = Localization::isSpanish() ? "(elegi con EXE)" : "(pick with EXE)";
         m_name[i]->setString(name.c_str());
         m_name[i]->limitLabelWidth(130.f, 0.35f, 0.1f);
     }
 
-    // Cycles through the apps that currently own a visible window. Typing the .exe in the settings still works.
+    // Choose the program with the Windows file dialog. Only the file name is matched, so app updates don't break it.
     void onPickApp(CCObject* sender) {
         int i = static_cast<CCNode*>(sender)->getTag();
-        auto apps = ExtraAudioTrack::listCandidates();
-        if (apps.empty()) {
-            Notification::create(Localization::isSpanish() ? "No hay apps con ventana abierta" : "No apps with an open window", NotificationIcon::Warning)->show();
-            return;
-        }
-        auto key = std::format("extra{}-process", i + 1);
-        auto current = Mod::get()->getSettingValue<std::string>(key);
-        size_t next = 0;
-        for (size_t k = 0; k < apps.size(); ++k) {
-            if (_stricmp(apps[k].exe.c_str(), current.c_str()) == 0) { next = (k + 1) % apps.size(); break; }
-        }
-        Mod::get()->setSettingValue<std::string>(key, apps[next].exe);
-        refreshName(i);
-        Notification::create(apps[next].exe + " - " + Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
+        ExtraAudioTrack::pickExe(GetActiveWindow(), [i](std::string path) {
+            Loader::get()->queueInMainThread([i, path]() {
+                Mod::get()->setSettingValue<std::string>(std::format("extra{}-process", i + 1), path);
+                Notification::create(ExtraAudioTrack::exeFileName(path) + " - " + Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
+            });
+        });
     }
 
     template <int I>
@@ -168,6 +160,7 @@ class ExtraMixerPopup : public geode::Popup {
         bool es = Localization::isSpanish();
         for (int i = 0; i < 3; ++i) {
             if (!m_status[i]) continue;
+            refreshName(i);
             bool live = rec.isActive() && rec.extraTrackActive(i);
             bool attached = live && rec.extraTrack(i).isAttached();
             bool enabled = Mod::get()->getSettingValue<bool>(std::format("extra{}-enabled", i + 1));
@@ -175,7 +168,13 @@ class ExtraMixerPopup : public geode::Popup {
                 : attached ? (es ? "capturando" : "capturing")
                 : live ? (es ? "esperando la app" : "waiting for app")
                 : (es ? "sin grabar" : "not recording");
-            m_status[i]->setString(text);
+            std::string shown = text;
+            if (live && !attached && enabled) {
+                auto const& t = rec.extraTrack(i);
+                if (t.errorStage() == 1) shown = es ? "app cerrada" : "app not running";
+                else if (t.errorStage() > 1) shown = std::format("error {} {:08X}", t.errorStage(), t.errorCode());
+            }
+            m_status[i]->setString(shown.c_str());
             m_meter[i]->setScaleX(live ? std::clamp(rec.extraTrack(i).peak(), 0.01f, 1.0f) : 0.01f);
         }
     }
