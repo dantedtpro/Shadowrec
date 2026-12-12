@@ -1214,7 +1214,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
                 Notification::create(Localization::tr("replay_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
             });
-        } else if (!data.empty()) {
+        } else if (data && dataSize > 0) {
             // Emergency raw MPEG-TS fallback: never lose a clip even if remux fails
             auto fallbackPath = finalPath;
             fallbackPath.replace_extension(".ts");
