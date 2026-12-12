@@ -40,7 +40,7 @@ public:
     void stop();
 
     // Live volume (0.0 - 5.0), applied in the writer thread: zero cost on the capture path, safe to call from any thread.
-    void setVolume(float v) { m_volume.store(std::clamp(v, 0.0f, 5.0f), std::memory_order_relaxed); }
+    void setVolumeSource(std::atomic<float> const* v) { m_volume = v; }
     std::string const& title() const { return m_title; }
     std::string const& exeName() const { return m_exe; }
     bool isAttached() const { return m_attached.load(std::memory_order_relaxed); }
@@ -64,7 +64,7 @@ private:
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_attached{false};
     std::atomic<float> m_peak{0.0f};
-    std::atomic<float> m_volume{1.0f};
+    std::atomic<float> const* m_volume = nullptr;
     std::atomic<uint64_t> m_drops{0};
     std::atomic<uint64_t> m_silence{0};
     std::thread m_capThread;

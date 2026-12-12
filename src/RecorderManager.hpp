@@ -150,6 +150,9 @@ private:
     ExtraAudioTrack m_extraTracks[kMaxExtraTracks];
     HANDLE m_hPipeExtra[kMaxExtraTracks] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
     bool m_extraActive[kMaxExtraTracks] = {false, false, false};
+    // Set after FFmpeg failed with extra tracks active: record without them until GD restarts.
+    std::atomic<bool> m_skipExtras{false};
+    bool retryWithoutExtras();
     HANDLE m_hStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION m_ffmpegProc{};
     HANDLE m_hJobObject = nullptr;

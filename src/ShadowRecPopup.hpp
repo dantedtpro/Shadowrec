@@ -46,6 +46,7 @@ protected:
     void onOpenFolder(cocos2d::CCObject*);
     void onOpenSettings(cocos2d::CCObject*);
 
+    void onOpenExtraMixer(cocos2d::CCObject*);
     void onHelpMixer(cocos2d::CCObject*);
     void onHelpScope(cocos2d::CCObject*);
     void onHelpMode(cocos2d::CCObject*);
@@ -92,6 +93,10 @@ protected:
     cocos2d::CCLayerColor* m_micMeterFill = nullptr;
     cocos2d::CCLayerColor* m_gameMeterFill = nullptr;
     CCMenuItemSpriteExtra* m_toggleRecBtn = nullptr;
+    int m_lastExtraCount = 0;
+    CCMenuItemSpriteExtra* m_extraBtn = nullptr;
+    cocos2d::CCLabelBMFont* m_extraLbl = nullptr;
+    void refreshExtraButton();
 
     Slider* m_gameSlider = nullptr;
     Slider* m_micSlider = nullptr;

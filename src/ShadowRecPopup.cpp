@@ -26,6 +26,172 @@ namespace NativeTheme {
     constexpr ccColor3B TextCyan      = { 146, 232, 255 };
 }
 
+// Number of audio tracks the output file will contain: Game + Mic (or 1 mixed) + enabled per-application tracks.
+static int effectiveAudioTrackCount() {
+    auto m = Mod::get();
+    if (m->getSettingValue<std::string>("audio-tracks") == "1 Track (Mixed)") return 1;
+    int n = 2;
+    if (ExtraAudioTrack::isSupported()) {
+        for (int i = 1; i <= 3; ++i) {
+            auto key = std::format("extra{}-", i);
+            if (m->getSettingValue<bool>(key + "enabled") && !m->getSettingValue<std::string>(key + "process").empty()) ++n;
+        }
+    }
+    return n;
+}
+
+static int enabledExtraCount() {
+    int n = 0;
+    for (int i = 1; i <= 3; ++i) if (Mod::get()->getSettingValue<bool>(std::format("extra{}-enabled", i))) ++n;
+    return n;
+}
+
+// Mixer for the per-application tracks: one row per track (pick app, on/off, volume, meter).
+class ExtraMixerPopup : public geode::Popup {
+    CCLayerColor* m_meter[3] = {};
+    CCLabelBMFont* m_status[3] = {};
+    CCLabelBMFont* m_volLabel[3] = {};
+    CCLabelBMFont* m_name[3] = {};
+
+    bool init() override {
+        if (!Popup::init(320.f, 226.f, "GJ_square02.png")) return false;
+        bool es = Localization::isSpanish();
+        this->setTitle(es ? "Pistas extra" : "Extra tracks");
+        auto size = m_mainLayer->getContentSize();
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+        m_mainLayer->addChild(menu, 10);
+
+        float y = size.height - 48.f;
+        for (int i = 0; i < 3; ++i) {
+            auto key = std::format("extra{}-", i + 1);
+            auto label = CCLabelBMFont::create("-", "bigFont.fnt");
+            label->setAnchorPoint({ 0.f, 0.5f });
+            label->setPosition({ 18.f, y });
+            m_mainLayer->addChild(label);
+            m_name[i] = label;
+            refreshName(i);
+
+            auto appBtn = CCMenuItemSpriteExtra::create(ButtonSprite::create("APP"), this, menu_selector(ExtraMixerPopup::onPickApp));
+            appBtn->setScale(0.5f);
+            appBtn->m_baseScale = 0.5f;
+            appBtn->setTag(i);
+            appBtn->setPosition({ 252.f, y });
+            menu->addChild(appBtn);
+
+            m_status[i] = CCLabelBMFont::create("-", "chatFont.fnt");
+            m_status[i]->setScale(0.55f);
+            m_status[i]->setPosition({ 200.f, y });
+            m_mainLayer->addChild(m_status[i]);
+
+            auto toggle = CCMenuItemSpriteExtra::create(ButtonSprite::create("I/O"), this, menu_selector(ExtraMixerPopup::onToggle));
+            toggle->setScale(0.5f);
+            toggle->m_baseScale = 0.5f;
+            toggle->setTag(i);
+            toggle->setPosition({ size.width - 30.f, y });
+            menu->addChild(toggle);
+
+            auto meterBg = CCLayerColor::create({ 0, 0, 0, 170 }, 200.f, 4.f);
+            meterBg->setPosition({ 18.f, y - 16.f });
+            m_mainLayer->addChild(meterBg);
+            m_meter[i] = CCLayerColor::create({ 255, 190, 80, 255 }, 200.f, 4.f);
+            m_meter[i]->ignoreAnchorPointForPosition(false);
+            m_meter[i]->setAnchorPoint({ 0.f, 0.f });
+            m_meter[i]->setPosition({ 18.f, y - 16.f });
+            m_meter[i]->setScaleX(0.01f);
+            m_mainLayer->addChild(m_meter[i], 1);
+
+            float vol = static_cast<float>(Mod::get()->getSettingValue<double>(key + "volume"));
+            auto handler = i == 0 ? menu_selector(ExtraMixerPopup::onVolume<0>)
+                         : i == 1 ? menu_selector(ExtraMixerPopup::onVolume<1>)
+                                  : menu_selector(ExtraMixerPopup::onVolume<2>);
+            auto slider = Slider::create(this, handler, 0.7f);
+            slider->setValue(vol / 5.0f);
+            slider->setPosition({ 118.f, y - 30.f });
+            m_mainLayer->addChild(slider);
+
+            m_volLabel[i] = CCLabelBMFont::create(std::format("{:.2f}x", vol).c_str(), "bigFont.fnt");
+            m_volLabel[i]->setScale(0.3f);
+            m_volLabel[i]->setPosition({ 254.f, y - 30.f });
+            m_mainLayer->addChild(m_volLabel[i]);
+            y -= 58.f;
+        }
+        this->schedule(schedule_selector(ExtraMixerPopup::tick), 0.06f);
+        this->tick(0.f);
+        return true;
+    }
+
+    void refreshName(int i) {
+        auto key = std::format("extra{}-", i + 1);
+        auto name = Mod::get()->getSettingValue<std::string>(key + "name");
+        if (name.empty()) name = Mod::get()->getSettingValue<std::string>(key + "process");
+        if (name.empty()) name = Localization::isSpanish() ? "(elegi con APP)" : "(pick with APP)";
+        m_name[i]->setString(name.c_str());
+        m_name[i]->limitLabelWidth(130.f, 0.35f, 0.1f);
+    }
+
+    // Cycles through the apps that currently own a visible window. Typing the .exe in the settings still works.
+    void onPickApp(CCObject* sender) {
+        int i = static_cast<CCNode*>(sender)->getTag();
+        auto apps = ExtraAudioTrack::listCandidates();
+        if (apps.empty()) {
+            Notification::create(Localization::isSpanish() ? "No hay apps con ventana abierta" : "No apps with an open window", NotificationIcon::Warning)->show();
+            return;
+        }
+        auto key = std::format("extra{}-process", i + 1);
+        auto current = Mod::get()->getSettingValue<std::string>(key);
+        size_t next = 0;
+        for (size_t k = 0; k < apps.size(); ++k) {
+            if (_stricmp(apps[k].exe.c_str(), current.c_str()) == 0) { next = (k + 1) % apps.size(); break; }
+        }
+        Mod::get()->setSettingValue<std::string>(key, apps[next].exe);
+        refreshName(i);
+        Notification::create(apps[next].exe + " - " + Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
+    }
+
+    template <int I>
+    void onVolume(CCObject* sender) {
+        float v = std::clamp(static_cast<SliderThumb*>(sender)->getValue() * 5.0f, 0.0f, 5.0f);
+        Mod::get()->setSettingValue<double>(std::format("extra{}-volume", I + 1), v);
+        SettingsCache::get().extraVolume[I].store(v, std::memory_order_relaxed);
+        if (m_volLabel[I]) m_volLabel[I]->setString(std::format("{:.2f}x", v).c_str());
+    }
+
+    void onToggle(CCObject* sender) {
+        auto key = std::format("extra{}-enabled", static_cast<CCNode*>(sender)->getTag() + 1);
+        Mod::get()->setSettingValue<bool>(key, !Mod::get()->getSettingValue<bool>(key));
+        Notification::create(Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
+    }
+
+    void tick(float) {
+        auto& rec = RecorderManager::get();
+        bool es = Localization::isSpanish();
+        for (int i = 0; i < 3; ++i) {
+            if (!m_status[i]) continue;
+            bool live = rec.isActive() && rec.extraTrackActive(i);
+            bool attached = live && rec.extraTrack(i).isAttached();
+            bool enabled = Mod::get()->getSettingValue<bool>(std::format("extra{}-enabled", i + 1));
+            char const* text = !enabled ? "OFF"
+                : attached ? (es ? "capturando" : "capturing")
+                : live ? (es ? "esperando la app" : "waiting for app")
+                : (es ? "sin grabar" : "not recording");
+            m_status[i]->setString(text);
+            m_meter[i]->setScaleX(live ? std::clamp(rec.extraTrack(i).peak(), 0.01f, 1.0f) : 0.01f);
+        }
+    }
+
+public:
+    static ExtraMixerPopup* create() {
+        auto ret = new ExtraMixerPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 static int estimateReplayRamMB(int seconds) {
     auto m = Mod::get();
     double vMbps = static_cast<double>(m->getSettingValue<int64_t>("video-bitrate-mbps"));
@@ -33,7 +199,7 @@ static int estimateReplayRamMB(int seconds) {
     bool useCQP = (m->getSettingValue<std::string>("rate-control") != "Constant Bitrate (CBR)");
     std::string enc = m->getSettingValue<std::string>("video-encoder");
     bool isHevc = (enc == "hevc_nvenc" || enc == "hevc_amf");
-    int tracks = (m->getSettingValue<std::string>("audio-tracks") == "1 Track (Mixed)") ? 1 : 2;
+    int tracks = effectiveAudioTrackCount();
     double codecFactor = isHevc ? 0.62 : 1.0;
     double effectiveMbps = (vMbps * (useCQP ? 0.55 : 1.0) * codecFactor) + ((aKbps * tracks) / 1000.0);
     return std::max(8, static_cast<int>(std::round((seconds * effectiveMbps / 8.0) * 1.06)));
@@ -108,6 +274,8 @@ void ShadowRecPopup::rebuildUI() {
     SettingsCache::get().isBindingHotkey.store(false, std::memory_order_relaxed);
     m_gameSlider = nullptr;
     m_micSlider = nullptr;
+    m_extraBtn = nullptr;
+    m_extraLbl = nullptr;
     m_gameVolInput = nullptr;
     m_micVolInput = nullptr;
 
@@ -208,11 +376,22 @@ void ShadowRecPopup::rebuildUI() {
     m_contentContainer->addChild(leftCard, 2);
 
     auto mixerTitle = CCLabelBMFont::create(Localization::tr("audio_mixer").c_str(), "goldFont.fnt");
-    mixerTitle->setScale(0.46f);
+    mixerTitle->limitLabelWidth(128.f, 0.46f, 0.2f);
     mixerTitle->setAnchorPoint({ 0.f, 0.5f });
     mixerTitle->setPosition({ 24.f, 241.f });
     m_contentContainer->addChild(mixerTitle, 5);
     createHelpButton({ 225.f, 241.f }, menu_selector(ShadowRecPopup::onHelpMixer), menu);
+
+    // Always visible; the label shows how many per-application tracks are enabled
+    auto exPill = createPill({ 54.f, 15.f }, NativeTheme::PillBlue, 235);
+    m_extraLbl = CCLabelBMFont::create("+0", "bigFont.fnt");
+    m_extraLbl->setPosition(exPill->getContentSize() / 2.f);
+    exPill->addChild(m_extraLbl);
+    m_extraBtn = CCMenuItemSpriteExtra::create(exPill, this, menu_selector(ShadowRecPopup::onOpenExtraMixer));
+    m_extraBtn->setPosition({ 183.f, 241.f });
+    menu->addChild(m_extraBtn);
+    m_lastExtraCount = -1;
+    refreshExtraButton();
 
     // Microphone Device Selector
     auto micBox = createCard({ leftCx, 217.f }, { 206.f, 20.f }, NativeTheme::CardInner, 215);
@@ -361,9 +540,12 @@ void ShadowRecPopup::rebuildUI() {
     muteBtn->setPosition({ 59.f, 70.f });
     menu->addChild(muteBtn);
 
-    bool twoTracks = (Mod::get()->getSettingValue<std::string>("audio-tracks") != "1 Track (Mixed)");
+    const int trackCount = effectiveAudioTrackCount();
+    bool twoTracks = trackCount > 1;
     auto tracksPill = createPill({ 66.f, 22.f }, twoTracks ? NativeTheme::PillBlue : NativeTheme::PillNeutral, 235);
-    m_tracksLabel = CCLabelBMFont::create(Localization::tr(twoTracks ? "tracks_2" : "tracks_1").c_str(), "bigFont.fnt");
+    bool es = Localization::isSpanish();
+    std::string tracksText = std::format("{} {}", trackCount, trackCount == 1 ? (es ? "Pista" : "Track") : (es ? "Pistas" : "Tracks"));
+    m_tracksLabel = CCLabelBMFont::create(tracksText.c_str(), "bigFont.fnt");
     m_tracksLabel->setScale(0.21f / 0.35f);
     m_tracksLabel->setColor(NativeTheme::TextWhite);
     m_tracksLabel->setPosition(tracksPill->getContentSize() / 2.f);
@@ -678,6 +860,8 @@ void ShadowRecPopup::updateUI(float) {
         float clamped = std::clamp(gamePeak, 0.01f, 1.0f);
         m_gameMeterFill->setScaleX(clamped);
     }
+
+    refreshExtraButton();
 
     auto& rec = RecorderManager::get();
     m_ffmpegCheckTimer += 0.06f;
@@ -1052,6 +1236,20 @@ void ShadowRecPopup::onOpenFolder(CCObject*) {
 
 void ShadowRecPopup::onOpenSettings(CCObject*) {
     geode::openSettingsPopup(Mod::get());
+}
+
+void ShadowRecPopup::refreshExtraButton() {
+    if (!m_extraBtn || !m_extraLbl) return;
+    int n = enabledExtraCount();
+    if (n == m_lastExtraCount) return;
+    m_lastExtraCount = n;
+    char const* word = Localization::isSpanish() ? "PISTAS" : "TRACKS";
+    m_extraLbl->setString((n > 0 ? std::format("+{} {}", n, word) : std::format("+ {}", word)).c_str());
+    m_extraLbl->limitLabelWidth(48.f, 0.5f, 0.1f);
+}
+
+void ShadowRecPopup::onOpenExtraMixer(CCObject*) {
+    if (auto popup = ExtraMixerPopup::create()) popup->show();
 }
 
 void ShadowRecPopup::onHelpMixer(CCObject*) {

@@ -365,7 +365,7 @@ void ExtraAudioTrack::writerLoop() {
             size_t lim = std::min(kChunk, expected + kAheadFloats - written) & ~size_t(1);
             if (lim) popped = m_ring.pop(buf, lim);
             if (popped) {
-                const float vol = m_volume.load(std::memory_order_relaxed);
+                const float vol = m_volume ? std::clamp(m_volume->load(std::memory_order_relaxed), 0.0f, 5.0f) : 1.0f;
                 if (vol != 1.0f) for (size_t i = 0; i < popped; ++i) buf[i] *= vol;
                 if (!writeAll(buf, popped)) return;
                 written += popped;

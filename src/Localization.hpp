@@ -111,11 +111,13 @@ public:
         if (key == "help_mixer_body") return es
             ? "Controla el volumen del Juego (Pista 1) y de tu Microfono (Pista 2) hasta 500%.\n\n"
               "- Flechas (< >): Cambia de microfono.\n"
-              "- Filtro (Gate): Silencia ruidos de fondo cuando no hablas.\n\n"
+              "- Filtro (Gate): Silencia ruidos de fondo cuando no hablas.\n"
+              "- + PISTAS: graba otras apps (APP elige, I/O activa). Aplica en la proxima grabacion.\n\n"
               "Recomendado: Juego 85-100%, Mic 100-150%, Filtro 0.01 o 0.02."
             : "Controls Game (Track 1) and Microphone (Track 2) volume up to 500%.\n\n"
               "- Arrows (< >): Switch microphone.\n"
-              "- Gate: Mutes quiet background noise when you aren't speaking.\n\n"
+              "- Gate: Mutes quiet background noise when you aren't speaking.\n"
+              "- + TRACKS: record other apps (APP picks, I/O toggles). Applies to the next recording.\n\n"
               "Recommended: Game 85-100%, Mic 100-150%, Gate 0.01 or 0.02.";
 
         if (key == "help_scope_title") return es ? "Alcance de Grabacion" : "Recording Scope";
@@ -188,6 +190,7 @@ public:
               "- <cy>Whitelist:</c> en la pantalla de cualquier nivel veras el boton <cg>REC: ON/OFF</c>.\n\n"
               "## 4. Audio de 2 Pistas y Atajos\n"
               "- Pista 1 graba <cb>solo Geometry Dash</c> (sin Discord ni musica de fondo) y Pista 2 tu <cg>Microfono</c> hasta 500% con Noise Gate suave.\n"
+              "- Con <cy>+ PISTAS</c> podes sumar hasta 3 apps (Discord, navegador...), cada una en su pista.\n"
               "- Toca cualquier boton amarillo de atajo y presiona la tecla o combinacion que quieras (<cy>ESC</c> cancela).\n"
               "- Si alguna vez queres volver a la configuracion optima, usa el boton <cy>Recom.</c> arriba a la izquierda."
             : "## 1. One-Time FFmpeg Setup\n"
@@ -202,6 +205,7 @@ public:
               "- <cy>Whitelist:</c> use the <cg>REC: ON/OFF</c> button on any level page.\n\n"
               "## 4. 2-Track Audio & Custom Hotkeys\n"
               "- Track 1 isolates <cb>Geometry Dash audio</c> and Track 2 records your <cg>Microphone</c> up to 500% with a smooth Noise Gate.\n"
+              "- Use <cy>+ TRACKS</c> to add up to 3 apps (Discord, browser...), each on its own track.\n"
               "- Click any gold hotkey pill and press any key or combo (<cy>ESC</c> cancels).\n"
               "- Click <cy>Defaults</c> (top-left) anytime to restore the optimal settings.";
 

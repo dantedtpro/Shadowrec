@@ -505,7 +505,7 @@ std::string RecorderManager::buildFFmpegCommand(
     std::string extraFilters, extraMixLabels, extraMaps, extraMeta;
     const std::string aresample = "aresample=async=1:first_pts=0";
     for (size_t k = 0; k < extras.size(); ++k) {
-        extraInputArgs += std::format("-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" ", extras[k].first);
+        extraInputArgs += std::format("-f f32le -ar 48000 -ac 2 -i \"{}\" ", extras[k].first);
         extraFilters += std::format(";[{}:a]{}[e{}]", 3 + k, aresample, k);
         extraMixLabels += std::format("[e{}]", k);
         extraMaps += std::format(" -map \"[e{}]\"", k);
@@ -540,8 +540,8 @@ std::string RecorderManager::buildFFmpegCommand(
         return std::format(
             "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
             "-f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
-            "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
-            "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "-f f32le -ar {} -ac 2 -i \"{}\" "
+            "-f f32le -ar 48000 -ac 2 -i \"{}\" "
             "{}"
             "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
             ffmpegPath.string(), m_outWidth, m_outHeight, m_fps, pipeVid,
@@ -552,8 +552,8 @@ std::string RecorderManager::buildFFmpegCommand(
     return std::format(
         "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
         "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
-        "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
-        "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+        "-f f32le -ar {} -ac 2 -i \"{}\" "
+        "-f f32le -ar 48000 -ac 2 -i \"{}\" "
             "{}"
         "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
@@ -592,13 +592,14 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     {
         auto mod = Mod::get();
         bool wantedButUnsupported = false;
+        bool enabledWithoutApp = false;
         for (int i = 0; i < kMaxExtraTracks; ++i) {
             std::string key = std::format("extra{}-", i + 1);
-            if (!mod->getSettingValue<bool>(key + "enabled")) continue;
+            if (m_skipExtras.load() || !mod->getSettingValue<bool>(key + "enabled")) continue;
             std::string exe = mod->getSettingValue<std::string>(key + "process");
             while (!exe.empty() && (exe.back() == ' ' || exe.back() == '\t')) exe.pop_back();
             while (!exe.empty() && (exe.front() == ' ' || exe.front() == '\t')) exe.erase(exe.begin());
-            if (exe.empty()) continue;
+            if (exe.empty()) { enabledWithoutApp = true; log::warn("Extra Track {} is enabled but has no application set", i + 1); continue; }
             if (!ExtraAudioTrack::isSupported()) { wantedButUnsupported = true; continue; }
             std::string pipeName = std::format(R"(\\.\pipe\gd_shadowrec_x{}_{}_{})", i, pid, sid);
             HANDLE h = CreateNamedPipeA(pipeName.c_str(), PIPE_ACCESS_OUTBOUND, pipeMode, 1, 65536, 0, 0, nullptr);
@@ -617,6 +618,18 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
             m_extraActive[i] = true;
             extraDefs.emplace_back(pipeName, title);
         }
+        if (enabledWithoutApp) {
+            Loader::get()->queueInMainThread([]() {
+                Notification::create(
+                    Localization::isSpanish()
+                        ? "Pista extra activada pero sin aplicacion: escribi el .exe (ej. Discord.exe) en los ajustes"
+                        : "Extra track enabled but no application set: type the .exe (e.g. Discord.exe) in the settings",
+                    NotificationIcon::Warning
+                )->show();
+            });
+        }
+        log::info("ShadowRec extra tracks: {} active, per-app capture supported: {}", extraDefs.size(), ExtraAudioTrack::isSupported());
+        for (auto const& d : extraDefs) log::info("ShadowRec extra track pipe={} title={}", d.first, d.second);
         if (wantedButUnsupported) {
             static std::atomic<bool> s_warned{false};
             if (!s_warned.exchange(true)) {
@@ -716,7 +729,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     m_micAudioThread = std::thread(&RecorderManager::micAudioWriterLoop, this);
     for (int i = 0; i < kMaxExtraTracks; ++i) {
         if (!m_extraActive[i]) continue;
-        m_extraTracks[i].setVolume(SettingsCache::get().extraVolume[i].load(std::memory_order_relaxed));
+        m_extraTracks[i].setVolumeSource(&SettingsCache::get().extraVolume[i]);
         if (!m_extraTracks[i].start(m_hPipeExtra[i], &m_firstVideoFrameSent)) {
             // Close the pipe so FFmpeg sees EOF on this input instead of waiting for data forever
             CloseHandle(m_hPipeExtra[i]);
@@ -1508,6 +1521,33 @@ void RecorderManager::pushMicAudio(const float* pcmData, size_t sampleCount) {
     }
 }
 
+// Main thread only. If FFmpeg died while extra tracks were active, keep the log and restart without them.
+bool RecorderManager::retryWithoutExtras() {
+    bool hadExtras = false;
+    for (int i = 0; i < kMaxExtraTracks; ++i) hadExtras = hadExtras || m_extraActive[i];
+    if (!hadExtras) return false;
+
+    bool wasRep = m_isReplayBuffer.load();
+    std::string sessName = m_currentSessionName;
+    int w = m_srcWidth, h = m_srcHeight;
+    auto saveDir = std::filesystem::path(Mod::get()->getSaveDir().string());
+
+    m_skipExtras.store(true);
+    stopSession(!wasRep, "Interrupted");
+    std::error_code ec;
+    std::filesystem::copy_file(saveDir / "ffmpeg_last.log", saveDir / "ffmpeg_extras_error.log",
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    VideoCapture::get().reset();
+    startSession(sessName, w, h);
+    Notification::create(
+        Localization::isSpanish()
+            ? "FFmpeg fallo con las pistas extra: grabando SIN ellas. Ver ffmpeg_extras_error.log"
+            : "FFmpeg failed with extra tracks: recording WITHOUT them. See ffmpeg_extras_error.log",
+        NotificationIcon::Warning
+    )->show();
+    return true;
+}
+
 void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
     if (m_hPipeVideo == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeVideo, nullptr);
@@ -1547,6 +1587,7 @@ void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
                 bool tryCpuFallback = (m_resolvedEncoder != "libx264") && (framesWritten < 30);
                 Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
                     if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
+                    if (retryWithoutExtras()) return;
                     bool wasRep = m_isReplayBuffer.load();
                     std::string sessName = m_currentSessionName;
                     int w = m_srcWidth, h = m_srcHeight;
@@ -1832,6 +1873,7 @@ void RecorderManager::ffmpegWatchdogLoop(uint64_t sessionToken) {
                 bool tryCpuFallback = (m_resolvedEncoder != "libx264") && !m_firstVideoFrameSent.load(std::memory_order_acquire);
                 Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
                     if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
+                    if (retryWithoutExtras()) return;
                     bool wasRep = m_isReplayBuffer.load();
                     std::string sessName = m_currentSessionName;
                     int w = m_srcWidth, h = m_srcHeight;

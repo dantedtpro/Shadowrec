@@ -1,4 +1,18 @@
 # Changelog
+## v1.4.7
+- In-game help and guide now explain the extra tracks.
+## v1.4.6
+- Extra tracks can be set up from the menu: "+ TRACKS" lists all 3 with an APP picker (cycles open apps), on/off, volume and meter.
+## v1.4.5
+- Fixed: recording failed on recent FFmpeg builds ("thread_queue_size cannot be applied to input url").
+- Mixer: a "+N TRACKS" button appears when extra tracks are enabled (volume, meter, status, on/off).
+- Fixed: extra track volume now really applies while recording.
+## v1.4.4
+- If FFmpeg fails while extra tracks are active, recording restarts without them (until GD restarts) and the log is kept as ffmpeg_extras_error.log.
+## v1.4.3
+- Popup: the tracks pill and the replay RAM estimate now count the enabled per-application tracks (e.g. "4 Tracks").
+## v1.4.2
+- Extra tracks: warning notification when a track is enabled without an application, and log lines (Geode log) showing how many extra tracks were started.
 ## v1.4.1
 - Build fix: VersionInfo::toString() -> toVString() (Geode 6.1.0 API); this was the only compile error in the first CI run.
 ## v1.4.0
