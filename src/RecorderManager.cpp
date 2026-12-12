@@ -970,7 +970,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         double durS = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_sessionStartTime).count();
         reportHead = std::format(
             "GD ShadowRec session report\nmod_version: {}\nencoder: {}\ngpu_nv12: {}\nsource: {}x{}\noutput: {}x{}\nfps: {}\nvideo_dropped_or_padded_frames: {}\naudio_drops: {}\nduration_seconds: {:.1f}\n",
-            Mod::get()->getVersion().toString(), m_resolvedEncoder, m_nv12Pipeline.load() ? "yes" : "no",
+            Mod::get()->getVersion().toVString(), m_resolvedEncoder, m_nv12Pipeline.load() ? "yes" : "no",
             m_srcWidth, m_srcHeight, m_outWidth, m_outHeight, m_fps, totalDrops - aDrops, aDrops, durS);
     }
 

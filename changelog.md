@@ -1,4 +1,6 @@
 # Changelog
+## v1.4.1
+- Build fix: VersionInfo::toString() -> toVString() (Geode 6.1.0 API); this was the only compile error in the first CI run.
 ## v1.4.0
 - NEW: up to 3 extra audio tracks, one per application (Discord, browser, music...). Settings "Extra Track N": Enable / Application (.exe) / Track Name / Volume (live). Each track = its own pipe + ring + threads + FFmpeg input (-map + track title metadata). Requires Windows 10 2004+; otherwise recording continues without them.
 - Disabled tracks cost nothing (no threads, no RAM, no FFmpeg input). Enabled tracks keep sync with wall-clock; if the app closes the track continues as silence.

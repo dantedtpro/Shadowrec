@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.4.0",
+	"version": "v1.4.1",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
