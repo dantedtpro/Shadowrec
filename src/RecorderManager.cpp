@@ -470,9 +470,9 @@ std::string RecorderManager::buildFFmpegCommand(
         // Direct GPU-converted NV12 stream: 62.5% less RAM/PCIe + zero CPU vflip, scaling, or swscale!
         return std::format(
             "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
-            "-thread_queue_size 512 -f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
-            "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
-            "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "-f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
+            "-f f32le -ar {} -ac 2 -i \"{}\" "
+            "-f f32le -ar 48000 -ac 2 -i \"{}\" "
             "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
             ffmpegPath.string(), m_outWidth, m_outHeight, m_fps, pipeVid,
             gameSampleRate, pipeGame, pipeMic, vArgs, audioMapArgs, outputTarget
@@ -481,9 +481,9 @@ std::string RecorderManager::buildFFmpegCommand(
 
     return std::format(
         "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
-        "-thread_queue_size 512 -f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
-        "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
-        "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+        "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
+        "-f f32le -ar {} -ac 2 -i \"{}\" "
+        "-f f32le -ar 48000 -ac 2 -i \"{}\" "
         "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
         gameSampleRate, pipeGame, pipeMic, vfFilter, vArgs, audioMapArgs, outputTarget
