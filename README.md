@@ -1,4 +1,4 @@
-# GD ShadowRec (v1.0.1)
+# GD ShadowRec (v1.2.0)
 
 GD ShadowRec is a native hardware-accelerated screen recorder and contiguous-RAM Replay Buffer for Geometry Dash (Windows / Geode SDK v6.1.0 / GD 2.2091). Engineered for minimal FPS, CPU, and RAM impact with zero gameplay interference and smart automation tailored for Geometry Dash runs.
 
@@ -27,8 +27,20 @@ When opening ShadowRec Studio for the first time, if `ffmpeg.exe` is not detecte
 - **Live 2-Track Audio Mixer:** Separate Game + Microphone tracks (or 1 mixed track), up to 500% gain, smooth noise gate with soft-limiter, quick mute toggles, and live mic switching.
 - **1-Click Raw / Demonlist Mode (`RAW LIST`):** Instantly switches to Direct Recording + crash-safe `.mkv` + `1 Track (Mixed)` (so clicks are always audible on YouTube/Drive) + Save on Exit.
 - **Live Frame Integrity Monitor:** Tracks dropped/padded frames in real time (`0 DROPS`) and reports exact integrity when your recording finishes saving.
-- **Clean Screen by Default:** The top-left REC indicator is disabled by default (optional in settings) so nothing distracts you during attempts.
+- **Clean Screen:** no on-screen overlay, nothing distracts you during attempts.
 
 ## Requirements
 - Geometry Dash 2.2091 (Windows) with Geode v6.1.0 and `geode.node-ids` (`>=v1.13.0`).
 - FFmpeg (`ffmpeg.exe`): Installed via 1-click download, `winget install Gyan.FFmpeg`, or manually.
+
+- **Session Report:** every saved recording gets a `.report.txt` (encoder, fps, video drops/pads, audio drops, clean-exit flag).
+
+## Known limitations
+- Resizing the GD window mid-recording splits the file into "Part" files (~0.5 s gap).
+- If GD crashes, FFmpeg is killed with it (Job Object); MKV/fragmented MP4 stay playable and are recovered as `Recovered_*` on next launch.
+- Audio/video sync is sample-count based; very long sessions on USB mics may drift (use Mic Sync Offset).
+- Level names with non-ASCII characters are saved with `_` in the file name.
+- Always validate a new setup with a test run (and keep OBS as backup) before an official record.
+
+## Extra audio tracks (per application)
+Settings > Extra Track 1/2/3: enable, type the app's executable (e.g. `Discord.exe`, `chrome.exe`, `spotify.exe`), optional track name and volume (adjustable while recording). Each app is recorded as its own track so you can edit it separately. Requires Windows 10 version 2004 or newer. Takes effect when a new recording starts. If the app is closed the track stays silent and in sync.

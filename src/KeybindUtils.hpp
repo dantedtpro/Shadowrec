@@ -135,6 +135,7 @@ public:
 
     static bool isComboPressed(ParsedKeybind const& kb) {
         if (kb.mainVk == 0) return false;
+        if ((GetAsyncKeyState(kb.mainVk) & 0x8000) == 0) return false; // fast path: key not down
         // Only trigger hotkeys when Geometry Dash is the active foreground window
         HWND fgWin = GetForegroundWindow();
         if (!fgWin) return false;

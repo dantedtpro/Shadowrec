@@ -41,11 +41,22 @@ RecorderManager::~RecorderManager() {
     if (m_hJobObject) { CloseHandle(m_hJobObject); m_hJobObject = nullptr; }
 }
 
-static std::string sanitizeFilename(std::string name) {
-    for (char& c : name) {
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+static std::string sanitizeFilename(std::string const& name) {
+    // ASCII-only safe names: non-ASCII UTF-8 sequences become a single '_' (avoids ANSI/UTF-8 mojibake in paths & ffmpeg args)
+    std::string out;
+    out.reserve(name.size());
+    for (unsigned char c : name) {
+        if (c >= 0x80) { if ((c & 0xC0) != 0x80) out.push_back('_'); continue; }
+        if (c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') out.push_back('_');
+        else out.push_back(static_cast<char>(c));
     }
-    return name.empty() ? "GD_Clip" : name;
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+    if (out.size() > 80) out.resize(80);
+    std::string up = out;
+    std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    static const char* kReserved[] = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3" };
+    for (auto r : kReserved) if (up == r) { out = "_" + out; break; }
+    return out.empty() ? "GD_Clip" : out;
 }
 
 static std::string formatLocalTimestamp() {
@@ -63,7 +74,24 @@ static std::filesystem::path getSettingAsStdPath(std::string const& key) {
     return std::filesystem::path(p.string());
 }
 
-static std::filesystem::path resolveFFmpegPath() {
+// Removes orphaned chapter-metadata files (.temp_rec_*.ffmeta) left behind by a crash mid-remux.
+// Only files untouched for >10 min are deleted so a remux still running from a previous session is never affected.
+static void cleanupOrphanFfmeta(std::filesystem::path dir) {
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
+    auto now = std::filesystem::file_time_type::clock::now();
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        auto const& e = *it;
+        auto name = e.path().filename().string();
+        if (name.rfind(".temp_rec_", 0) != 0 || e.path().extension() != ".ffmeta") continue;
+        std::error_code ec2;
+        auto lw = std::filesystem::last_write_time(e.path(), ec2);
+        if (ec2 || now - lw < std::chrono::minutes(10)) continue;
+        std::filesystem::remove(e.path(), ec2);
+    }
+}
+
+static std::filesystem::path resolveFFmpegPathUncached() {
     std::error_code ec;
     auto configured = getSettingAsStdPath("ffmpeg-path");
     if (!configured.empty() && configured != "ffmpeg.exe" && std::filesystem::exists(configured, ec)) {
@@ -100,6 +128,30 @@ static std::filesystem::path resolveFFmpegPath() {
         }
     }
     return configured.empty() ? std::filesystem::path("ffmpeg.exe") : configured;
+}
+
+// Cached lookup: the uncached version scans PATH + ~10 locations; it used to run several times per session start
+// (every death in Direct mode) and every second while the popup is open, all on the main thread.
+static std::filesystem::path resolveFFmpegPath() {
+    static std::mutex s_mtx;
+    static std::filesystem::path s_cached;
+    static std::string s_cachedCfg;
+    static ULONGLONG s_cachedAt = 0;
+    std::string cfg = Mod::get()->getSettingValue<std::string>("ffmpeg-path");
+    ULONGLONG now = GetTickCount64();
+    std::error_code ec;
+    {
+        std::lock_guard lk(s_mtx);
+        if (!s_cached.empty() && cfg == s_cachedCfg && now - s_cachedAt < 30000 && std::filesystem::exists(s_cached, ec)) {
+            return s_cached;
+        }
+    }
+    auto p = resolveFFmpegPathUncached();
+    if (std::filesystem::exists(p, ec)) {
+        std::lock_guard lk(s_mtx);
+        s_cached = p; s_cachedCfg = cfg; s_cachedAt = now;
+    }
+    return p;
 }
 
 static void enforceClipsFolderLimitAsync(std::filesystem::path outDir) {
@@ -235,9 +287,13 @@ void RecorderManager::downloadFFmpegAsync() {
             "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
             "$u='https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip';"
             "$z='{}';$d='{}';"
-            "if(Get-Command curl.exe -ErrorAction SilentlyContinue){{ & curl.exe -fL --ssl-no-revoke -o $z $u }}"
+            "if(Get-Command curl.exe -ErrorAction SilentlyContinue){{ & curl.exe -fL -o $z $u }}"
             "else{{ Invoke-WebRequest -Uri $u -OutFile $z -UseBasicParsing }};"
             "if(-not (Test-Path $z)){{ exit 1 }};"
+            "$c=(Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256' -UseBasicParsing).Content;"
+            "if($c -is [byte[]]){{ $c=[Text.Encoding]::ASCII.GetString($c) }};"
+            "$hx=($c.ToString().Trim() -split '\\s+')[0].ToLower();"
+            "if((Get-FileHash $z -Algorithm SHA256).Hash.ToLower() -ne $hx){{ Remove-Item $z -Force; exit 3 }};"
             "Add-Type -AssemblyName System.IO.Compression.FileSystem;"
             "$arc=[System.IO.Compression.ZipFile]::OpenRead($z);"
             "$entry=$arc.Entries | Where-Object {{ $_.Name -eq 'ffmpeg.exe' }} | Select-Object -First 1;"
@@ -248,7 +304,7 @@ void RecorderManager::downloadFFmpegAsync() {
             zEsc, dEsc
         );
 
-        std::string cmd = std::format("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{}\"", psScript);
+        std::string cmd = std::format("powershell.exe -NoProfile -NonInteractive -Command \"{}\"", psScript);
 
         STARTUPINFOA si{};
         si.cb = sizeof(si);
@@ -374,7 +430,8 @@ void RecorderManager::releaseFrameBuffer(std::vector<uint8_t>&& buf) {
 }
 
 std::string RecorderManager::buildFFmpegCommand(
-    std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic, bool replayToStdout, std::string const& vEncoder
+    std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic, bool replayToStdout, std::string const& vEncoder,
+    std::vector<std::pair<std::string, std::string>> const& extras
 ) {
     auto mod = Mod::get();
     auto ffmpegPath = resolveFFmpegPath();
@@ -393,7 +450,7 @@ std::string RecorderManager::buildFFmpegCommand(
     if (resolution == "1920x1080") vfFilter += ",scale=1920:1080:flags=bilinear:out_color_matrix=bt709:out_range=tv";
     else if (resolution == "1280x720") vfFilter += ",scale=1280:720:flags=bilinear:out_color_matrix=bt709:out_range=tv";
     else if (resolution == "854x480") vfFilter += ",scale=854:480:flags=bilinear:out_color_matrix=bt709:out_range=tv";
-    else vfFilter += ",scale=in_w:in_h:out_color_matrix=bt709:out_range=tv";
+    else vfFilter += ",scale=in_w:in_h:flags=bilinear:out_color_matrix=bt709:out_range=tv";
 
     // Keyframe every 1 second so Replay Buffer cuts cleanly at 1s boundaries
     std::string gopArg = std::format("-g {}", m_fps);
@@ -443,16 +500,28 @@ std::string RecorderManager::buildFFmpegCommand(
         micFilter = std::format("adelay={}|{},aresample=async=1:first_pts=0", micOffsetMs, micOffsetMs);
     }
 
+    // Optional per-application tracks: inputs 3.. (each has its own pipe). With none, the command is identical to before.
+    std::string extraInputArgs;
+    std::string extraFilters, extraMixLabels, extraMaps, extraMeta;
+    const std::string aresample = "aresample=async=1:first_pts=0";
+    for (size_t k = 0; k < extras.size(); ++k) {
+        extraInputArgs += std::format("-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" ", extras[k].first);
+        extraFilters += std::format(";[{}:a]{}[e{}]", 3 + k, aresample, k);
+        extraMixLabels += std::format("[e{}]", k);
+        extraMaps += std::format(" -map \"[e{}]\"", k);
+        extraMeta += std::format(" -metadata:s:a:{} title=\"{}\"", 2 + k, extras[k].second);
+    }
+
     std::string audioMapArgs;
     if (tracksMode == "1 Track (Mixed)") {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[g];[2:a]{}[m];[g][m]amix=inputs=2:duration=shortest:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
-            micFilter, aEncoder, audioBitrate
+            "-filter_complex \"[1:a]{}[g];[2:a]{}[m]{};[g][m]{}amix=inputs={}:duration={}:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
+            aresample, micFilter, extraFilters, extraMixLabels, 2 + extras.size(), extras.empty() ? "shortest" : "longest", aEncoder, audioBitrate
         );
     } else {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[a1];[2:a]{}[a2]\" -map 0:v -map \"[a1]\" -map \"[a2]\" -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"",
-            micFilter, aEncoder, audioBitrate
+            "-filter_complex \"[1:a]{}[a1];[2:a]{}[a2]{}\" -map 0:v -map \"[a1]\" -map \"[a2]\"{} -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"{}",
+            aresample, micFilter, extraFilters, extraMaps, aEncoder, audioBitrate, extraMeta
         );
     }
 
@@ -471,26 +540,30 @@ std::string RecorderManager::buildFFmpegCommand(
         return std::format(
             "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
             "-f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
-            "-f f32le -ar {} -ac 2 -i \"{}\" "
-            "-f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
+            "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "{}"
             "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
             ffmpegPath.string(), m_outWidth, m_outHeight, m_fps, pipeVid,
-            gameSampleRate, pipeGame, pipeMic, vArgs, audioMapArgs, outputTarget
+            gameSampleRate, pipeGame, pipeMic, extraInputArgs, vArgs, audioMapArgs, outputTarget
         );
     }
 
     return std::format(
         "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
         "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
-        "-f f32le -ar {} -ac 2 -i \"{}\" "
-        "-f f32le -ar 48000 -ac 2 -i \"{}\" "
+        "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
+        "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "{}"
         "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
-        gameSampleRate, pipeGame, pipeMic, vfFilter, vArgs, audioMapArgs, outputTarget
+        gameSampleRate, pipeGame, pipeMic, extraInputArgs, vfFilter, vArgs, audioMapArgs, outputTarget
     );
 }
 
 bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile, bool replayToStdout, std::string const& encoderOverride) {
+    // New session id: stale main-thread callbacks from a previous session compare against it and bail out.
+    const uint64_t tok = m_sessionToken.fetch_add(1, std::memory_order_acq_rel) + 1;
     DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2) : static_cast<DWORD>(m_srcWidth * m_srcHeight * 4);
     static std::atomic<uint64_t> s_pipeSessionId{0};
     uint64_t sid = ++s_pipeSessionId;
@@ -511,6 +584,52 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     if (m_hPipeVideo == INVALID_HANDLE_VALUE || m_hPipeGameAudio == INVALID_HANDLE_VALUE || m_hPipeMicAudio == INVALID_HANDLE_VALUE) {
         cleanupHandles();
         return false;
+    }
+
+    // Optional per-application audio tracks. Disabled tracks cost nothing: no pipe, no ring, no threads, no FFmpeg input.
+    std::vector<std::pair<std::string, std::string>> extraDefs; // (pipe name, track title)
+    for (int i = 0; i < kMaxExtraTracks; ++i) m_extraActive[i] = false;
+    {
+        auto mod = Mod::get();
+        bool wantedButUnsupported = false;
+        for (int i = 0; i < kMaxExtraTracks; ++i) {
+            std::string key = std::format("extra{}-", i + 1);
+            if (!mod->getSettingValue<bool>(key + "enabled")) continue;
+            std::string exe = mod->getSettingValue<std::string>(key + "process");
+            while (!exe.empty() && (exe.back() == ' ' || exe.back() == '\t')) exe.pop_back();
+            while (!exe.empty() && (exe.front() == ' ' || exe.front() == '\t')) exe.erase(exe.begin());
+            if (exe.empty()) continue;
+            if (!ExtraAudioTrack::isSupported()) { wantedButUnsupported = true; continue; }
+            std::string pipeName = std::format(R"(\\.\pipe\gd_shadowrec_x{}_{}_{})", i, pid, sid);
+            HANDLE h = CreateNamedPipeA(pipeName.c_str(), PIPE_ACCESS_OUTBOUND, pipeMode, 1, 65536, 0, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            std::string title = mod->getSettingValue<std::string>(key + "name");
+            if (title.empty()) {
+                title = exe;
+                if (title.size() > 4 && _stricmp(title.c_str() + title.size() - 4, ".exe") == 0) title.resize(title.size() - 4);
+            }
+            // Keep the metadata title safe inside the FFmpeg command line
+            title.erase(std::remove_if(title.begin(), title.end(), [](char c) { return c == '"' || c == '\\' || c == '%' || static_cast<unsigned char>(c) < 32; }), title.end());
+            if (title.size() > 48) title.resize(48);
+            if (title.empty()) title = std::format("Track {}", i + 3);
+            m_hPipeExtra[i] = h;
+            m_extraTracks[i].configure(exe, title);
+            m_extraActive[i] = true;
+            extraDefs.emplace_back(pipeName, title);
+        }
+        if (wantedButUnsupported) {
+            static std::atomic<bool> s_warned{false};
+            if (!s_warned.exchange(true)) {
+                Loader::get()->queueInMainThread([]() {
+                    Notification::create(
+                        Localization::isSpanish()
+                            ? "Las pistas por aplicacion requieren Windows 10 2004 o superior. Se grabara sin ellas."
+                            : "Per-application tracks need Windows 10 2004 or newer. Recording without them.",
+                        NotificationIcon::Warning
+                    )->show();
+                });
+            }
+        }
     }
 
     HANDLE hStdoutWrite = INVALID_HANDLE_VALUE;
@@ -555,7 +674,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     BOOL inheritHandles = TRUE;
 
     m_resolvedEncoder = encoderOverride.empty() ? resolveVideoEncoder() : encoderOverride;
-    std::string cmd = buildFFmpegCommand(outFile, pipeVidName, pipeGameName, pipeMicName, replayToStdout, m_resolvedEncoder);
+    std::string cmd = buildFFmpegCommand(outFile, pipeVidName, pipeGameName, pipeMicName, replayToStdout, m_resolvedEncoder, extraDefs);
     ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
     m_ffmpegFailed.store(false, std::memory_order_relaxed);
 
@@ -589,27 +708,22 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
         AssignProcessToJobObject(m_hJobObject, m_ffmpegProc.hProcess);
     }
 
-    // Quick check: if a GPU encoder exited immediately due to unsupported driver, fallback to libx264 automatically
-    if (m_resolvedEncoder != "libx264" && encoderOverride.empty() && Mod::get()->getSettingValue<std::string>("video-encoder") == "Auto (GPU)") {
-        if (WaitForSingleObject(m_ffmpegProc.hProcess, 120) == WAIT_OBJECT_0) {
-            CloseHandle(m_ffmpegProc.hProcess);
-            CloseHandle(m_ffmpegProc.hThread);
-            ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
-            cleanupHandles();
-            {
-                std::lock_guard lock(m_probeMutex);
-                m_probedAutoEncoder = "libx264";
-            }
-            return launchFFmpegAndPipes(outFile, replayToStdout, "libx264");
-        }
-    }
-
-    uint64_t tok = m_sessionToken.fetch_add(1, std::memory_order_acq_rel) + 1;
+    // (GPU->CPU encoder fallback is handled asynchronously by the writer/watchdog threads: no blocking wait on the render thread)
     m_stopThreads.store(false);
     m_writerRunning.store(true, std::memory_order_release);
     m_videoThread = std::thread(&RecorderManager::videoWriterLoop, this, tok);
     m_gameAudioThread = std::thread(&RecorderManager::gameAudioWriterLoop, this);
     m_micAudioThread = std::thread(&RecorderManager::micAudioWriterLoop, this);
+    for (int i = 0; i < kMaxExtraTracks; ++i) {
+        if (!m_extraActive[i]) continue;
+        m_extraTracks[i].setVolume(SettingsCache::get().extraVolume[i].load(std::memory_order_relaxed));
+        if (!m_extraTracks[i].start(m_hPipeExtra[i], &m_firstVideoFrameSent)) {
+            // Close the pipe so FFmpeg sees EOF on this input instead of waiting for data forever
+            CloseHandle(m_hPipeExtra[i]);
+            m_hPipeExtra[i] = INVALID_HANDLE_VALUE;
+            m_extraActive[i] = false;
+        }
+    }
     if (replayToStdout) {
         m_replayReaderThread = std::thread(&RecorderManager::replayStdoutReaderLoop, this);
     }
@@ -704,8 +818,9 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
                 }
             }
         }
-        if (!launchFFmpegAndPipes({}, true)) return false;
+        // Active BEFORE launch: if FFmpeg dies instantly the watchdog/writer still see an active session and clean up.
         m_active.store(true);
+        if (!launchFFmpegAndPipes({}, true)) { m_active.store(false); return false; }
         return true;
     }
 
@@ -729,8 +844,9 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     std::string ext = mod->getSettingValue<std::string>("container-format");
     auto startTs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     m_tempFile = getResolvedOutputDir() / std::format(".temp_rec_{}.{}", startTs, ext);
-    if (!launchFFmpegAndPipes(m_tempFile, false)) return false;
+    { static std::atomic<bool> s_ffmetaCleaned{false}; if (!s_ffmetaCleaned.exchange(true)) std::thread([d = getResolvedOutputDir()]() { cleanupOrphanFfmeta(d); }).detach(); }
     m_active.store(true);
+    if (!launchFFmpegAndPipes(m_tempFile, false)) { m_active.store(false); return false; }
     return true;
 }
 
@@ -767,15 +883,17 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
 
     bool wasReplay = m_isReplayBuffer.load();
     if (wasReplay && keepRecording) {
-        saveReplayBuffer(suffixTag.empty() ? "Replay" : suffixTag);
+        saveReplayBuffer(suffixTag.empty() ? "Replay" : suffixTag, false);
     }
 
     m_stopThreads.store(true);
     m_videoCv.notify_all(); if (m_hGameAudioEvent) SetEvent(m_hGameAudioEvent); if (m_hMicAudioEvent) SetEvent(m_hMicAudioEvent);
 
-    auto joinThreadSafely = [&](std::thread& th, HANDLE pipeHandle) {
+    auto joinThreadSafely = [&](std::thread& th, HANDLE pipeHandle, DWORD graceMs = 0) {
         if (!th.joinable()) return;
         HANDLE hTh = reinterpret_cast<HANDLE>(th.native_handle());
+        // Grace period: let the writer drain its queue (last frames / end screen) before cancelling any I/O.
+        if (graceMs > 0 && WaitForSingleObject(hTh, graceMs) == WAIT_OBJECT_0) { th.join(); return; }
         for (int attempt = 0; attempt < 40; ++attempt) {
             if (pipeHandle != INVALID_HANDLE_VALUE) CancelIoEx(pipeHandle, nullptr);
             CancelSynchronousIo(hTh);
@@ -792,16 +910,18 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         th.join();
     };
 
-    joinThreadSafely(m_videoThread, m_hPipeVideo);
+    joinThreadSafely(m_videoThread, m_hPipeVideo, 800);
     m_writerRunning.store(false, std::memory_order_release);
-    joinThreadSafely(m_gameAudioThread, m_hPipeGameAudio);
-    joinThreadSafely(m_micAudioThread, m_hPipeMicAudio);
+    joinThreadSafely(m_gameAudioThread, m_hPipeGameAudio, 300);
+    joinThreadSafely(m_micAudioThread, m_hPipeMicAudio, 300);
+    for (int i = 0; i < kMaxExtraTracks; ++i) if (m_extraActive[i]) m_extraTracks[i].stop();
 
     // Close input pipes first so FFmpeg receives EOF and closes stdout cleanly
     if (m_hPipeVideo != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeVideo); m_hPipeVideo = INVALID_HANDLE_VALUE; }
     if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeGameAudio); m_hPipeGameAudio = INVALID_HANDLE_VALUE; }
     if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeMicAudio); m_hPipeMicAudio = INVALID_HANDLE_VALUE; }
 
+    for (int i = 0; i < kMaxExtraTracks; ++i) { if (m_hPipeExtra[i] != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeExtra[i]); m_hPipeExtra[i] = INVALID_HANDLE_VALUE; } m_extraActive[i] = false; }
     {
         std::lock_guard lock(m_videoMutex);
         for (auto& j : m_videoQueue) {
@@ -814,6 +934,8 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     if (m_watchdogThread.joinable()) m_watchdogThread.join();
     cleanupHandles();
 
+    // Let any in-flight async replay snapshot finish copying before the ring is released
+    for (int i = 0; i < 1000 && m_snapshotsInFlight.load(std::memory_order_acquire) > 0; ++i) Sleep(1);
     m_gameAudioRing.release();
     m_micAudioRing.release();
     { std::lock_guard lock(m_poolMutex); m_framePool.clear(); m_framePool.shrink_to_fit(); }
@@ -841,8 +963,18 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     }
     auto ffmpegPath = resolveFFmpegPath();
     uint64_t totalDrops = getDroppedOrPaddedFrames();
+    uint64_t aDrops = m_audioDrops.load(std::memory_order_relaxed);
+    bool wantReport = Mod::get()->getSettingValue<bool>("session-report");
+    std::string reportHead;
+    if (wantReport) {
+        double durS = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_sessionStartTime).count();
+        reportHead = std::format(
+            "GD ShadowRec session report\nmod_version: {}\nencoder: {}\ngpu_nv12: {}\nsource: {}x{}\noutput: {}x{}\nfps: {}\nvideo_dropped_or_padded_frames: {}\naudio_drops: {}\nduration_seconds: {:.1f}\n",
+            Mod::get()->getVersion().toString(), m_resolvedEncoder, m_nv12Pipeline.load() ? "yes" : "no",
+            m_srcWidth, m_srcHeight, m_outWidth, m_outHeight, m_fps, totalDrops - aDrops, aDrops, durS);
+    }
 
-    std::thread([procCopy, tempFileCopy, keepRecording, wasReplay, ext, safeName, tagPart, chaptersCopy = std::move(chaptersCopy), ffmpegPath, totalDrops]() {
+    std::thread([procCopy, tempFileCopy, keepRecording, wasReplay, ext, safeName, tagPart, chaptersCopy = std::move(chaptersCopy), ffmpegPath, totalDrops, aDrops, wantReport, reportHead]() {
         bool ffmpegExitedCleanly = true;
         if (procCopy.hProcess) {
             // Wait up to 2 minutes for huge multi-GB RAW sessions to flush & finalize cleanly
@@ -925,11 +1057,18 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
             savedOk = !ec;
         }
 
+        if (savedOk && wantReport) {
+            auto rp = finalPath;
+            rp.replace_extension(".report.txt");
+            std::ofstream rf(rp, std::ios::binary | std::ios::trunc);
+            if (rf.is_open()) rf << reportHead << "ffmpeg_clean_exit: " << (ffmpegExitedCleanly ? "yes" : "no") << "\n";
+        }
+
         if (savedOk) {
-            Loader::get()->queueInMainThread([finalPath, totalDrops, ffmpegExitedCleanly]() {
+            Loader::get()->queueInMainThread([finalPath, totalDrops, aDrops, ffmpegExitedCleanly]() {
                 std::string suffix = !ffmpegExitedCleanly
                     ? " [TIMEOUT - INCOMPLETE]"
-                    : ((totalDrops == 0) ? " [0 drops - OK]" : std::format(" [{} drops/pad]", totalDrops));
+                    : ((totalDrops == 0) ? " [0 drops - OK]" : std::format(" [{} video drop/pad + {} audio]", totalDrops - aDrops, aDrops));
                 Notification::create(
                     Localization::tr("clip_saved") + finalPath.filename().string() + suffix,
                     (ffmpegExitedCleanly && totalDrops == 0) ? NotificationIcon::Success : NotificationIcon::Warning
@@ -971,7 +1110,8 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
         bool grew = false;
         if (!ramTight && newCap <= kHardMaxRingBytes) {
             try {
-                std::vector<uint8_t> grown(newCap);
+                RawBuf grown;
+                grown.resize(newCap);
                 if (used > 0 && cap > 0) {
                     size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
                     size_t firstPart = std::min(used, cap - rOff);
@@ -1013,51 +1153,57 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
     m_ringWritePos += len;
 }
 
-bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
-    if (!m_isReplayBuffer.load()) return false;
-
-    // Step 1: Pre-allocate snapshot buffer OUTSIDE m_replayMutex so VirtualAlloc never stalls FFmpeg's reader
+bool RecorderManager::copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize) {
+    // Allocate OUTSIDE m_replayMutex so a page-fault storm never stalls FFmpeg's stdout reader
     size_t estUsed = 0;
     {
         std::lock_guard lock(m_replayMutex);
         estUsed = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
     }
     if (estUsed == 0) return false;
-
-    size_t allocCap = estUsed + (1024 * 1024); // +1 MB headroom for concurrent writes
-    std::unique_ptr<uint8_t[]> snapBuf;
+    size_t allocCap = estUsed + (1024 * 1024);
     try {
-        snapBuf = std::make_unique_for_overwrite<uint8_t[]>(allocCap);
+        out = std::make_unique_for_overwrite<uint8_t[]>(allocCap);
     } catch (std::bad_alloc const&) {
         return false;
     }
+    std::lock_guard lock(m_replayMutex);
+    size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
+    size_t cap = m_ringBuf.size();
+    if (used == 0 || cap == 0) return false;
+    if (used > allocCap) {
+        try { out = std::make_unique_for_overwrite<uint8_t[]>(used); } catch (std::bad_alloc const&) { return false; }
+    }
+    outSize = used;
+    size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
+    size_t firstPart = std::min(used, cap - rOff);
+    std::memcpy(out.get(), m_ringBuf.data() + rOff, firstPart);
+    if (used > firstPart) std::memcpy(out.get() + firstPart, m_ringBuf.data(), used - firstPart);
+    return true;
+}
 
-    // Step 2: Hold m_replayMutex ONLY for the raw contiguous memcpy
-    size_t snapSize = 0;
+bool RecorderManager::saveReplayBuffer(std::string const& customTag, bool snapshotInWorker) {
+    if (!m_isReplayBuffer.load()) return false;
     {
         std::lock_guard lock(m_replayMutex);
-        size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
-        size_t cap = m_ringBuf.size();
-        if (used == 0 || cap == 0) return false;
-        if (used > allocCap) {
-            snapBuf = std::make_unique_for_overwrite<uint8_t[]>(used);
-            allocCap = used;
-        }
-        snapSize = used;
-        size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
-        size_t firstPart = std::min(used, cap - rOff);
-        std::memcpy(snapBuf.get(), m_ringBuf.data() + rOff, firstPart);
-        if (used > firstPart) {
-            std::memcpy(snapBuf.get() + firstPart, m_ringBuf.data(), used - firstPart);
-        }
+        if (m_ringWritePos == m_ringReadPos) return false;
     }
-    if (!snapBuf || snapSize == 0) return false;
+
+    // Manual saves (F9 mid-run) take the snapshot in the worker thread: zero memcpy/page-fault hitch on the render thread.
+    // stopSession needs it synchronously because it clears the ring right after.
+    std::unique_ptr<uint8_t[]> snapBuf;
+    size_t snapSize = 0;
+    if (!snapshotInWorker) {
+        if (!copyRingSnapshot(snapBuf, snapSize) || !snapBuf || snapSize == 0) return false;
+    } else {
+        m_snapshotsInFlight.fetch_add(1, std::memory_order_acq_rel);
+    }
 
     auto ts = formatLocalTimestamp();
     std::string ext = Mod::get()->getSettingValue<std::string>("container-format");
     auto finalPath = getResolvedOutputDir() / std::format("{}_{}_{}.{}", sanitizeFilename(m_currentSessionName), sanitizeFilename(customTag), ts, ext);
     auto ffmpegPath = resolveFFmpegPath();
-    std::string extraOut = (ext == "mp4") ? "-movflags +faststart" : "";
+    std::string extraOut = (ext == "mp4") ? (std::string(m_resolvedEncoder.find("hevc") != std::string::npos ? "-tag:v hvc1 " : "") + "-movflags +faststart") : "";
 
     std::string cmd = std::format(
         "\"{}\" -y -loglevel error -fflags +discardcorrupt -f mpegts -i pipe:0 -map 0 -c copy -avoid_negative_ts make_zero {} \"{}\"",
@@ -1065,7 +1211,14 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
     );
 
     // Step 3: Run PAT/PMT + video IDR keyframe scan AND FFmpeg remux completely off the main thread (0 gameplay hitch!)
-    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapBuf), dataSize = snapSize]() mutable {
+    std::thread([this, snapshotInWorker, cmd = std::move(cmd), finalPath, data = std::move(snapBuf), dataSize = snapSize]() mutable {
+        if (snapshotInWorker) {
+            size_t sz = 0;
+            bool got = copyRingSnapshot(data, sz);
+            m_snapshotsInFlight.fetch_sub(1, std::memory_order_acq_rel);
+            if (!got || !data || sz == 0) return;
+            dataSize = sz;
+        }
         uint8_t* snapshot = data.get();
         size_t startOffset = 0;
         std::vector<uint8_t> patPmt;
@@ -1204,29 +1357,28 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         }
         CloseHandle(hStdinWrite);
 
-        WaitForSingleObject(pi.hProcess, 10000);
+        bool remuxOk = false;
+        DWORD waitRes = WaitForSingleObject(pi.hProcess, 60000);
+        if (waitRes == WAIT_OBJECT_0) {
+            DWORD exitCode = 1;
+            remuxOk = GetExitCodeProcess(pi.hProcess, &exitCode) && exitCode == 0;
+        } else {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 3000);
+        }
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
 
         std::error_code ec;
-        if (std::filesystem::exists(finalPath, ec) && std::filesystem::file_size(finalPath, ec) > 0) {
+        if (remuxOk && std::filesystem::exists(finalPath, ec) && std::filesystem::file_size(finalPath, ec) > 0) {
             Loader::get()->queueInMainThread([finalPath]() {
                 Notification::create(Localization::tr("replay_saved") + finalPath.filename().string(), NotificationIcon::Success)->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
             });
         } else if (data && dataSize > 0) {
-            // Emergency raw MPEG-TS fallback: never lose a clip even if remux fails
-            auto fallbackPath = finalPath;
-            fallbackPath.replace_extension(".ts");
-            std::ofstream outTs(fallbackPath, std::ios::binary | std::ios::trunc);
-            if (outTs.is_open()) {
-                outTs.write(reinterpret_cast<const char*>(data.get()), static_cast<std::streamsize>(dataSize));
-                outTs.close();
-                Loader::get()->queueInMainThread([fallbackPath]() {
-                    Notification::create(Localization::tr("replay_saved") + fallbackPath.filename().string(), NotificationIcon::Success)->show();
-                    enforceClipsFolderLimitAsync(fallbackPath.parent_path());
-                });
-            }
+            // Remux failed or timed out: drop the partial file and keep a keyframe-aligned raw MPEG-TS so no clip is ever lost
+            std::filesystem::remove(finalPath, ec);
+            writeFallbackTs();
         }
     }).detach();
     return true;
@@ -1362,16 +1514,68 @@ void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
 
     const double frameIntervalSec = 1.0 / static_cast<double>(std::max(1, m_fps));
     const auto waitTimeout = std::chrono::milliseconds(std::max(4, static_cast<int>(frameIntervalSec * 1000.0)));
-    std::vector<uint8_t> lastSentFrame;
-    size_t expectedFrameBytes = m_nv12Pipeline.load()
-        ? (static_cast<size_t>(m_outWidth) * m_outHeight * 3 / 2)
-        : (static_cast<size_t>(m_srcWidth) * m_srcHeight * 4);
-    lastSentFrame.reserve(expectedFrameBytes);
+    // Last frame is kept by reference (held PBO slot or swapped buffer): no per-frame memcpy of ~8MB+ frames.
+    std::vector<uint8_t> lastOwned;
+    const void* lastPtr = nullptr;
+    size_t lastSize = 0;
+    int heldPbo = -1;
     bool hasFirstFrame = false;
     std::chrono::steady_clock::time_point timelineOrigin{};
     uint64_t framesWritten = 0;
     bool wasPaused = false;
     std::chrono::steady_clock::time_point pauseStart{};
+
+    // Duplicates the last frame so the video timeline always matches wall-clock (A/V sync). slack=0 before a real frame.
+    auto padFrames = [&](uint64_t slack, uint64_t maxPad) -> bool {
+        if (!lastPtr || lastSize == 0) return true;
+        double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - timelineOrigin).count();
+        uint64_t expected = static_cast<uint64_t>(el / frameIntervalSec);
+        if (expected <= framesWritten + slack) return true;
+        uint64_t n = std::min<uint64_t>(expected - framesWritten - slack, maxPad);
+        for (uint64_t p = 0; p < n && !m_stopThreads.load(); ++p) {
+            DWORD w = 0;
+            if (!WriteFile(m_hPipeVideo, lastPtr, static_cast<DWORD>(lastSize), &w, nullptr)) return false;
+            ++framesWritten;
+            m_paddedFrames.fetch_add(1, std::memory_order_relaxed);
+        }
+        return true;
+    };
+
+    // Single failure path (pipe write failed in real-frame OR padding write): fallback to CPU encoder or stop cleanly.
+    auto handleWriteFailure = [&]() {
+            if (!m_stopThreads.load() && m_active.load() && !m_ffmpegFailed.exchange(true)) {
+                bool tryCpuFallback = (m_resolvedEncoder != "libx264") && (framesWritten < 30);
+                Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
+                    if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
+                    bool wasRep = m_isReplayBuffer.load();
+                    std::string sessName = m_currentSessionName;
+                    int w = m_srcWidth, h = m_srcHeight;
+                    if (tryCpuFallback && Mod::get()->getSettingValue<std::string>("video-encoder") == "Auto (GPU)") {
+                        {
+                            std::lock_guard lock(m_probeMutex);
+                            m_probedAutoEncoder = "libx264";
+                        }
+                        stopSession(!wasRep, "Interrupted");
+                        VideoCapture::get().reset();
+                        startSession(sessName, w, h);
+                        Notification::create(
+                            Localization::isSpanish()
+                                ? "Encoder GPU fallo: cambiando automaticamente a CPU (libx264)"
+                                : "GPU encoder failed: automatically switched to CPU (libx264)",
+                            NotificationIcon::Warning
+                        )->show();
+                    } else {
+                        stopSession(!wasRep, "Interrupted");
+                        Notification::create(
+                            Localization::isSpanish()
+                                ? "FFmpeg se detuvo inesperadamente! Revisar ffmpeg_last.log"
+                                : "FFmpeg stopped unexpectedly! Check ffmpeg_last.log",
+                            NotificationIcon::Error
+                        )->show();
+                    }
+                });
+            }
+    };
 
     while (true) {
         VideoFrameJob job;
@@ -1400,54 +1604,37 @@ void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
 
         if (hasJob) {
             DWORD written = 0;
-            bool ok = false;
-            if (job.pboIndex >= 0 && job.directPtr) {
-                ok = WriteFile(m_hPipeVideo, job.directPtr, static_cast<DWORD>(job.directSize), &written, nullptr) != 0;
-                if (ok) {
-                    lastSentFrame.resize(job.directSize);
-                    std::memcpy(lastSentFrame.data(), job.directPtr, job.directSize);
+            bool ok = true;
+            // Catch up first if capture fell behind (GD at 45fps with 60fps target, hitches, fence skips)
+            if (hasFirstFrame && !isPaused && !m_stopThreads.load()) ok = padFrames(0, 30);
+            if (ok) {
+                if (job.pboIndex >= 0 && job.directPtr) {
+                    ok = WriteFile(m_hPipeVideo, job.directPtr, static_cast<DWORD>(job.directSize), &written, nullptr) != 0;
+                    if (ok) {
+                        if (heldPbo >= 0) VideoCapture::get().releasePersistentPbo(heldPbo);
+                        heldPbo = job.pboIndex;
+                        lastPtr = job.directPtr;
+                        lastSize = job.directSize;
+                    } else {
+                        VideoCapture::get().releasePersistentPbo(job.pboIndex);
+                    }
+                } else {
+                    ok = WriteFile(m_hPipeVideo, job.ownedData.data(), static_cast<DWORD>(job.ownedData.size()), &written, nullptr) != 0;
+                    if (ok) {
+                        if (heldPbo >= 0) { VideoCapture::get().releasePersistentPbo(heldPbo); heldPbo = -1; }
+                        std::swap(lastOwned, job.ownedData);
+                        lastPtr = lastOwned.data();
+                        lastSize = lastOwned.size();
+                    }
+                    if (!job.ownedData.empty()) releaseFrameBuffer(std::move(job.ownedData));
                 }
+            } else if (job.pboIndex >= 0) {
                 VideoCapture::get().releasePersistentPbo(job.pboIndex);
-            } else {
-                ok = WriteFile(m_hPipeVideo, job.ownedData.data(), static_cast<DWORD>(job.ownedData.size()), &written, nullptr) != 0;
-                if (ok) {
-                    std::swap(lastSentFrame, job.ownedData);
-                }
-                if (!job.ownedData.empty()) releaseFrameBuffer(std::move(job.ownedData));
+            } else if (!job.ownedData.empty()) {
+                releaseFrameBuffer(std::move(job.ownedData));
             }
             if (!ok) {
-                if (!m_stopThreads.load() && m_active.load() && !m_ffmpegFailed.exchange(true)) {
-                    bool tryCpuFallback = (m_resolvedEncoder != "libx264") && (framesWritten < 30);
-                    Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
-                        if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
-                        bool wasRep = m_isReplayBuffer.load();
-                        std::string sessName = m_currentSessionName;
-                        int w = m_srcWidth, h = m_srcHeight;
-                        if (tryCpuFallback && Mod::get()->getSettingValue<std::string>("video-encoder") == "Auto (GPU)") {
-                            {
-                                std::lock_guard lock(m_probeMutex);
-                                m_probedAutoEncoder = "libx264";
-                            }
-                            stopSession(!wasRep, "Interrupted");
-                            VideoCapture::get().reset();
-                            startSession(sessName, w, h);
-                            Notification::create(
-                                Localization::isSpanish()
-                                    ? "Encoder GPU fallo: cambiando automaticamente a CPU (libx264)"
-                                    : "GPU encoder failed: automatically switched to CPU (libx264)",
-                                NotificationIcon::Warning
-                            )->show();
-                        } else {
-                            stopSession(!wasRep, "Interrupted");
-                            Notification::create(
-                                Localization::isSpanish()
-                                    ? "FFmpeg se detuvo inesperadamente! Revisar ffmpeg_last.log"
-                                    : "FFmpeg stopped unexpectedly! Check ffmpeg_last.log",
-                                NotificationIcon::Error
-                            )->show();
-                        }
-                    });
-                }
+                handleWriteFailure();
                 break;
             }
             ++framesWritten;
@@ -1456,26 +1643,11 @@ void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
                 timelineOrigin = std::chrono::steady_clock::now();
                 m_firstVideoFrameSent.store(true, std::memory_order_release);
             }
-        } else if (hasFirstFrame && !isPaused && !lastSentFrame.empty() && !m_stopThreads.load()) {
-            // Anti-desync frame duplicator: if GD drops FPS or a GPU fence skips, pad exact missing frames on background thread
-            double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - timelineOrigin).count();
-            uint64_t expectedFrames = static_cast<uint64_t>(elapsedSec / frameIntervalSec);
-            if (expectedFrames > framesWritten + 1) {
-                uint64_t toPad = std::min<uint64_t>(expectedFrames - framesWritten - 1, 4);
-                bool pipeOk = true;
-                for (uint64_t p = 0; p < toPad && !m_stopThreads.load(); ++p) {
-                    DWORD written = 0;
-                    if (!WriteFile(m_hPipeVideo, lastSentFrame.data(), static_cast<DWORD>(lastSentFrame.size()), &written, nullptr)) {
-                        pipeOk = false;
-                        break;
-                    }
-                    ++framesWritten;
-                    m_paddedFrames.fetch_add(1, std::memory_order_relaxed);
-                }
-                if (!pipeOk) break;
-            }
+        } else if (hasFirstFrame && !isPaused && lastPtr && !m_stopThreads.load()) {
+            if (!padFrames(1, 4)) { handleWriteFailure(); break; }
         }
     }
+    if (heldPbo >= 0) VideoCapture::get().releasePersistentPbo(heldPbo);
 }
 
 void RecorderManager::gameAudioWriterLoop() {
@@ -1516,6 +1688,11 @@ void RecorderManager::cleanupHandles() {
     if (m_hPipeVideo != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeVideo); m_hPipeVideo = INVALID_HANDLE_VALUE; }
     if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeGameAudio); m_hPipeGameAudio = INVALID_HANDLE_VALUE; }
     if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeMicAudio); m_hPipeMicAudio = INVALID_HANDLE_VALUE; }
+    for (int i = 0; i < kMaxExtraTracks; ++i) {
+        if (m_extraActive[i]) m_extraTracks[i].stop();
+        if (m_hPipeExtra[i] != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeExtra[i]); m_hPipeExtra[i] = INVALID_HANDLE_VALUE; }
+        m_extraActive[i] = false;
+    }
     if (m_hStdoutRead != INVALID_HANDLE_VALUE) { CloseHandle(m_hStdoutRead); m_hStdoutRead = INVALID_HANDLE_VALUE; }
 }
 
@@ -1565,6 +1742,12 @@ void RecorderManager::recoverOrphanedRecordings() {
 
 void RecorderManager::ffmpegWatchdogLoop(uint64_t sessionToken) {
     int diskCheckTicks = 0;
+    // Health monitor state (alerts only when something is really wrong; nothing is drawn into the recording)
+    int healthTicks = 0;
+    uintmax_t lastFileSize = 0;
+    int stallChecks = 0;
+    uint64_t lastDropTotal = 0;
+    bool stallAlerted = false, dropAlerted = false;
     while (!m_stopThreads.load(std::memory_order_relaxed)) {
         HANDLE hProc = m_ffmpegProc.hProcess;
         if (!hProc) break;
@@ -1591,6 +1774,53 @@ void RecorderManager::ffmpegWatchdogLoop(uint64_t sessionToken) {
                         }
                         break;
                     }
+                }
+            }
+        }
+        if (res == WAIT_TIMEOUT && ++healthTicks >= 20) { // every ~5 s
+            healthTicks = 0;
+            bool alerts = Mod::get()->getSettingValue<bool>("health-alerts");
+            bool running = m_firstVideoFrameSent.load(std::memory_order_acquire) && !m_minimizedPaused.load(std::memory_order_relaxed);
+            if (alerts && running) {
+                // 1) Output file stopped growing while frames are being sent => encoder/disk stalled (Direct mode only)
+                if (!m_isReplayBuffer.load(std::memory_order_relaxed)) {
+                    std::error_code fe;
+                    auto sz = std::filesystem::file_size(m_tempFile, fe);
+                    if (!fe) {
+                        if (sz == lastFileSize) ++stallChecks; else { stallChecks = 0; stallAlerted = false; }
+                        lastFileSize = sz;
+                        if (stallChecks >= 3 && !stallAlerted) {
+                            stallAlerted = true;
+                            Loader::get()->queueInMainThread([this, sessionToken]() {
+                                if (m_sessionToken.load(std::memory_order_acquire) != sessionToken || !m_active.load()) return;
+                                Notification::create(
+                                    Localization::isSpanish()
+                                        ? "ALERTA: la grabacion no esta creciendo en disco (15s). Revisa el disco y ffmpeg_last.log"
+                                        : "WARNING: the recording file has not grown for 15s. Check your disk and ffmpeg_last.log",
+                                    NotificationIcon::Error)->show();
+                            });
+                        }
+                    }
+                }
+                // 2) Too many video drops/pads in the last 5 s (>10% of expected frames)
+                uint64_t total = getDroppedOrPaddedFrames() - m_audioDrops.load(std::memory_order_relaxed);
+                uint64_t delta = total >= lastDropTotal ? total - lastDropTotal : 0;
+                lastDropTotal = total;
+                uint64_t expected = static_cast<uint64_t>(std::max(1, m_fps)) * 5;
+                if (delta * 10 > expected) {
+                    if (!dropAlerted) {
+                        dropAlerted = true;
+                        Loader::get()->queueInMainThread([this, sessionToken]() {
+                            if (m_sessionToken.load(std::memory_order_acquire) != sessionToken || !m_active.load()) return;
+                            Notification::create(
+                                Localization::isSpanish()
+                                    ? "ALERTA: muchos frames perdidos. Baja FPS/calidad, usa encoder GPU o cierra apps pesadas"
+                                    : "WARNING: many dropped frames. Lower FPS/quality, use a GPU encoder or close heavy apps",
+                                NotificationIcon::Warning)->show();
+                        });
+                    }
+                } else if (delta * 50 < expected) {
+                    dropAlerted = false;
                 }
             }
         }

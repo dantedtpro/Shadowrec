@@ -11,11 +11,13 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 using namespace geode::prelude;
 
 static std::atomic<float> s_micPeakShared{0.0f};
 static std::atomic<float> s_gamePeakShared{0.0f};
+static std::atomic<bool> s_micOutageCounted{false};
 
 float AudioCapture::getMicPeakLevel() const { return s_micPeakShared.load(); }
 float AudioCapture::getGamePeakLevel() const { return s_gamePeakShared.load(); }
@@ -27,7 +29,7 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
     size_t totalSamples = static_cast<size_t>(length) * inchannels;
     std::memcpy(outbuffer, inbuffer, totalSamples * sizeof(float));
     if (outchannels) *outchannels = inchannels;
-    if (inchannels < 2) return FMOD_OK;
+    if (inchannels < 1) return FMOD_OK;
 
     auto& cfg = SettingsCache::get();
     float gameVol = cfg.gameVolume.load(std::memory_order_relaxed);
@@ -39,7 +41,7 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
         stereo.resize(static_cast<size_t>(length) * 2);
         for (unsigned int i = 0; i < length; ++i) {
             float l = std::clamp(inbuffer[i * inchannels] * gameVol, -1.0f, 1.0f);
-            float r = std::clamp(inbuffer[i * inchannels + 1] * gameVol, -1.0f, 1.0f);
+            float r = inchannels > 1 ? std::clamp(inbuffer[i * inchannels + 1] * gameVol, -1.0f, 1.0f) : l;
             stereo[i * 2] = l;
             stereo[i * 2 + 1] = r;
             maxPeak = std::max(maxPeak, std::max(std::abs(l), std::abs(r)));
@@ -48,9 +50,10 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
 
         bool wantMic = cfg.recordMic.load(std::memory_order_relaxed);
         bool micHealthy = AudioCapture::get().isMicHealthy();
+        if (micHealthy) s_micOutageCounted.store(false, std::memory_order_relaxed);
         if (!wantMic || !micHealthy) {
             if (wantMic && !micHealthy && rec.hasFirstVideoFrameSent()) {
-                rec.recordAudioDrop();
+                if (!s_micOutageCounted.exchange(true, std::memory_order_relaxed)) rec.recordAudioDrop();
             }
             int gameRate = std::max(8000, AudioCapture::get().getGameSampleRate());
             size_t micFrames = (gameRate == 48000)
@@ -152,9 +155,17 @@ void AudioCapture::init() {
 }
 
 void AudioCapture::ensureMicrophoneReady() {
-    if (!m_maDevice) {
-        initMicrophone();
-    }
+    if (m_micRunning.load(std::memory_order_relaxed) || m_micInitInFlight.exchange(true)) return;
+    // Settings/strings are read here on the main thread; device init (100-500 ms) runs in the background.
+    int idx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
+    std::string defName = Localization::tr("win_default");
+    std::thread([this, idx, defName]() {
+        {
+            std::lock_guard<std::mutex> lk(m_micMutex);
+            if (!m_maDevice) initMicrophone(idx, defName);
+        }
+        m_micInitInFlight.store(false);
+    }).detach();
 }
 
 void AudioCapture::initFMODTap() {
@@ -187,7 +198,7 @@ void AudioCapture::initFMODTap() {
     }
 }
 
-std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
+static std::vector<AudioDeviceInfo> enumerateMicrophonesUncached() {
     std::vector<AudioDeviceInfo> result;
     result.push_back({ -1, Localization::tr("win_default") });
 
@@ -208,7 +219,18 @@ std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
     return result;
 }
 
-void AudioCapture::initMicrophone() {
+std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
+    // Enumerating builds a ma_context (50-300 ms): cache briefly so opening the popup never hitches the render thread.
+    static std::vector<AudioDeviceInfo> s_cache;
+    static uint64_t s_cacheMs = 0;
+    uint64_t nowMs = GetTickCount64();
+    if (s_cache.size() > 1 && nowMs - s_cacheMs < 5000) return s_cache;
+    s_cache = enumerateMicrophonesUncached();
+    s_cacheMs = nowMs;
+    return s_cache;
+}
+
+void AudioCapture::initMicrophone(int selectedIdx, std::string defName) {
     m_micRunning.store(false, std::memory_order_relaxed);
     if (m_maDevice) {
         auto* oldDev = static_cast<ma_device*>(m_maDevice);
@@ -227,9 +249,8 @@ void AudioCapture::initMicrophone() {
     if (ma_context_init(nullptr, 0, nullptr, ctx) != MA_SUCCESS) { delete ctx; return; }
     m_maContext = ctx;
 
-    int selectedIdx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
     ma_device_id* pTargetDeviceID = nullptr;
-    m_currentMicName = Localization::tr("win_default");
+    m_currentMicName = defName;
 
     ma_device_info* pCaptureInfos = nullptr;
     ma_uint32 captureCount = 0;
@@ -257,9 +278,15 @@ void AudioCapture::initMicrophone() {
     m_micRunning.store(true, std::memory_order_relaxed);
 }
 
-void AudioCapture::restartMicrophone() { initMicrophone(); }
+void AudioCapture::restartMicrophone() {
+    int idx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
+    std::string defName = Localization::tr("win_default");
+    std::lock_guard<std::mutex> lk(m_micMutex);
+    initMicrophone(idx, defName);
+}
 
 void AudioCapture::stopMicrophone() {
+    std::lock_guard<std::mutex> lk(m_micMutex);
     m_micRunning.store(false, std::memory_order_relaxed);
     s_micPeakShared.store(0.0f);
     if (m_maDevice) {

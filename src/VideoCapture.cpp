@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <GL/gl.h>
 #include <cstring>
+#include <cstdlib>
 #include <cstdint>
 
 using namespace geode::prelude;
@@ -290,7 +291,84 @@ bool VideoCapture::initShaderProgram() {
     return m_shaderAvailable;
 }
 
+// Renders a solid red 16x16 frame through the NV12 shader and checks Y/U/V bytes (BT.709 limited range).
+// Returns false on any GL error or wrong output so the mod falls back to the BGRA path instead of recording garbage.
+static bool nv12SelfTest(GLuint prog, GLint uTex, GLint uOut) {
+    constexpr int W = 16, H = 16, FW = W / 4, FH = H * 3 / 2;
+    while (glGetError() != GL_NO_ERROR) {}
+    GLint prevFbo = 0, prevProg = 0, prevActive = 0, prevPack = 4, vp[4]{0, 0, 0, 0};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &prevPack);
+    pglActiveTexture(GL_TEXTURE0);
+    GLint prevTex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    GLboolean wBlend = glIsEnabled(GL_BLEND), wDepth = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean wScis = glIsEnabled(GL_SCISSOR_TEST), wCull = glIsEnabled(GL_CULL_FACE);
+    pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+    unsigned char red[W * H * 3];
+    for (int i = 0; i < W * H; ++i) { red[i * 3] = 255; red[i * 3 + 1] = 0; red[i * 3 + 2] = 0; }
+    GLuint src = 0, dst = 0, fbo = 0;
+    glGenTextures(1, &src);
+    glBindTexture(GL_TEXTURE_2D, src);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, W, H, 0, GL_RGB, GL_UNSIGNED_BYTE, red);
+    glGenTextures(1, &dst);
+    glBindTexture(GL_TEXTURE_2D, dst);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, FW, FH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    pglGenFramebuffers(1, &fbo);
+    pglBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
+
+    bool ok = false;
+    if (pglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        glViewport(0, 0, FW, FH);
+        glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE);
+        pglUseProgram(prog);
+        pglUniform1i(uTex, 0);
+        pglUniform2f(uOut, static_cast<GLfloat>(W), static_cast<GLfloat>(H));
+        glBindTexture(GL_TEXTURE_2D, src);
+        glBegin(GL_QUADS);
+        glVertex2f(-1.0f, -1.0f); glVertex2f(1.0f, -1.0f); glVertex2f(1.0f, 1.0f); glVertex2f(-1.0f, 1.0f);
+        glEnd();
+        unsigned char px[FW * FH * 4]{};
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, FW, FH, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        auto closeTo = [](int a, int b) { return std::abs(a - b) <= 6; };
+        const int uvOff = H * FW * 4; // first chroma row
+        ok = glGetError() == GL_NO_ERROR &&
+             closeTo(px[0], 63) && closeTo(px[1], 63) && closeTo(px[2], 63) && closeTo(px[3], 63) &&
+             closeTo(px[uvOff], 102) && closeTo(px[uvOff + 1], 240);
+    }
+
+    pglUseProgram(prevProg);
+    pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+    if (fbo) pglDeleteFramebuffers(1, &fbo);
+    if (src) glDeleteTextures(1, &src);
+    if (dst) glDeleteTextures(1, &dst);
+    glBindTexture(GL_TEXTURE_2D, prevTex);
+    pglActiveTexture(prevActive);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glPixelStorei(GL_PACK_ALIGNMENT, prevPack);
+    if (wBlend) glEnable(GL_BLEND);
+    if (wDepth) glEnable(GL_DEPTH_TEST);
+    if (wScis) glEnable(GL_SCISSOR_TEST);
+    if (wCull) glEnable(GL_CULL_FACE);
+    while (glGetError() != GL_NO_ERROR) {}
+    return ok;
+}
+
 bool VideoCapture::ensureGpuNv12Ready() {
+    if (!Mod::get()->getSettingValue<bool>("gpu-nv12-shader")) return false;
     if (m_nv12ProbeDone) return m_nv12ProbeOk;
     m_nv12ProbeDone = true;
     m_nv12ProbeOk = false;
@@ -328,6 +406,8 @@ bool VideoCapture::ensureGpuNv12Ready() {
     if (testTex) glDeleteTextures(1, &testTex);
 
     m_nv12ProbeOk = (fboStatus == GL_FRAMEBUFFER_COMPLETE && glErr == GL_NO_ERROR);
+    if (m_nv12ProbeOk) m_nv12ProbeOk = nv12SelfTest(m_nv12Program, m_uTexLoc, m_uOutSizeLoc);
+    log::info("ShadowRec: GPU NV12 self-test {}", m_nv12ProbeOk ? "passed" : "FAILED (using BGRA fallback)");
     return m_nv12ProbeOk;
 }
 
@@ -441,6 +521,7 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
     m_cachedOutH = outH;
     m_pboWriteIndex = 0;
     m_pboPrimedCount = 0;
+    m_pendHead = m_pendCount = 0;
 }
 
 void VideoCapture::destroyGpuResources() {
@@ -472,6 +553,7 @@ void VideoCapture::destroyGpuResources() {
     if (m_srcTex != 0) { glDeleteTextures(1, &m_srcTex); m_srcTex = 0; }
     m_cachedSrcW = m_cachedSrcH = m_cachedOutW = m_cachedOutH = 0;
     m_pboPrimedCount = 0;
+    m_pendHead = m_pendCount = 0;
     m_usePersistent = false;
 }
 
@@ -479,6 +561,7 @@ void VideoCapture::reset() {
     m_accumulator = 0.0;
     m_lastFrameTime = std::chrono::steady_clock::now();
     m_pboPrimedCount = 0;
+    m_pendHead = m_pendCount = 0;
 }
 
 void VideoCapture::onSwapBuffers() {
@@ -495,8 +578,10 @@ void VideoCapture::onSwapBuffers() {
     m_accumulator += dt;
 
     double targetInterval = 1.0 / static_cast<double>(std::max(1, rec.getTargetFPS()));
-    if (m_accumulator < targetInterval) return;
-    while (m_accumulator >= targetInterval) m_accumulator -= targetInterval;
+    if (m_accumulator + targetInterval * 0.12 < targetInterval) return;
+    m_accumulator -= targetInterval;
+    if (m_accumulator > targetInterval) m_accumulator = 0.0;
+    if (m_accumulator < -targetInterval * 0.5) m_accumulator = -targetInterval * 0.5;
 
     // Check minimized & window resize ONLY at target capture rate (not 360x/sec!)
     if (SettingsCache::get().pauseWhenMinimized.load(std::memory_order_relaxed)) {
@@ -541,6 +626,13 @@ void VideoCapture::onSwapBuffers() {
     // In persistent mode, skip write if writer thread is still streaming this PBO slot (never stall GD!)
     if (m_usePersistent && m_pboInUseByWriter[writeIdx].load(std::memory_order_acquire)) {
         return;
+    }
+
+    if (m_pendCount >= kNumPBOs) {
+        int o = m_pendIdx[m_pendHead];
+        if (m_pboFences[o] && pglDeleteSync) { pglDeleteSync(m_pboFences[o]); m_pboFences[o] = nullptr; }
+        m_pendHead = (m_pendHead + 1) % kNumPBOs;
+        --m_pendCount;
     }
 
     GLint prevPackAlign = 4;
@@ -606,53 +698,37 @@ void VideoCapture::onSwapBuffers() {
         glReadPixels(0, 0, srcW, srcH, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
     }
 
-    if (m_usePersistent) {
-        if (m_pboFences[writeIdx]) pglDeleteSync(m_pboFences[writeIdx]);
-        m_pboFences[writeIdx] = pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    const bool hasFence = (pglFenceSync && pglClientWaitSync && pglDeleteSync);
+    if (m_pboFences[writeIdx] && pglDeleteSync) pglDeleteSync(m_pboFences[writeIdx]);
+    m_pboFences[writeIdx] = hasFence ? pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
+    m_pendIdx[(m_pendHead + m_pendCount) % kNumPBOs] = writeIdx;
+    ++m_pendCount;
 
-        if (m_pboPrimedCount >= kNumPBOs - 1 && m_pboFences[readIdx] && !m_pboInUseByWriter[readIdx].load(std::memory_order_acquire)) {
-            // 0-nanosecond non-blocking fence poll: ZERO render-thread stall, ZERO memcpy!
-            GLenum status = pglClientWaitSync(m_pboFences[readIdx], 0, 0);
-            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
-                pglDeleteSync(m_pboFences[readIdx]);
-                m_pboFences[readIdx] = nullptr;
-                m_pboInUseByWriter[readIdx].store(true, std::memory_order_release);
-                rec.pushDirectPboFrame(readIdx, m_pboMappedPtr[readIdx], m_pboByteSize);
-            }
-        } else {
-            ++m_pboPrimedCount;
+    // Deliver readbacks strictly in order, as soon as the GPU finished them (min latency, never blocks).
+    for (int delivered = 0; delivered < 2 && m_pendCount > 0; ++delivered) {
+        int ri = m_pendIdx[m_pendHead];
+        bool ready = true;
+        if (hasFence && m_pboFences[ri]) {
+            GLenum st = pglClientWaitSync(m_pboFences[ri], 0, 0);
+            ready = (st == GL_ALREADY_SIGNALED || st == GL_CONDITION_SATISFIED);
+        } else if (!hasFence) {
+            ready = (m_pendCount >= 3);
         }
-    } else {
-        bool hasFence = (pglFenceSync && pglClientWaitSync && pglDeleteSync);
-        if (hasFence) {
-            if (m_pboFences[writeIdx]) pglDeleteSync(m_pboFences[writeIdx]);
-            m_pboFences[writeIdx] = pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        }
-
-        if (m_pboPrimedCount >= kNumPBOs - 1) {
-            bool ready = true;
-            if (hasFence && m_pboFences[readIdx]) {
-                // 0-ns non-blocking poll: never stall GD's render thread waiting on GPU readback!
-                GLenum status = pglClientWaitSync(m_pboFences[readIdx], 0, 0);
-                if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
-                    pglDeleteSync(m_pboFences[readIdx]);
-                    m_pboFences[readIdx] = nullptr;
-                } else {
-                    ready = false;
-                }
-            }
-            if (ready) {
-                pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[readIdx]);
-                void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
-                if (ptr) {
-                    auto frameCopy = rec.acquireFrameBuffer(m_pboByteSize);
-                    std::memcpy(frameCopy.data(), ptr, m_pboByteSize);
-                    pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-                    rec.pushVideoFrame(std::move(frameCopy));
-                }
-            }
+        if (!ready) break;
+        if (m_pboFences[ri]) { pglDeleteSync(m_pboFences[ri]); m_pboFences[ri] = nullptr; }
+        m_pendHead = (m_pendHead + 1) % kNumPBOs;
+        --m_pendCount;
+        if (m_usePersistent) {
+            m_pboInUseByWriter[ri].store(true, std::memory_order_release);
+            rec.pushDirectPboFrame(ri, m_pboMappedPtr[ri], m_pboByteSize);
         } else {
-            ++m_pboPrimedCount;
+            pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[ri]);
+            if (void* ptr = pglMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY)) {
+                auto frameCopy = rec.acquireFrameBuffer(m_pboByteSize);
+                std::memcpy(frameCopy.data(), ptr, m_pboByteSize);
+                pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                rec.pushVideoFrame(std::move(frameCopy));
+            }
         }
     }
 

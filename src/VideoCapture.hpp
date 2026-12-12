@@ -19,11 +19,11 @@ private:
     void initGpuResources(int srcW, int srcH, int outW, int outH, bool useNv12);
     void destroyGpuResources();
 
-    static constexpr int kNumPBOs = 4;
-    unsigned int m_pbos[kNumPBOs]{0, 0, 0, 0};
-    void* m_pboMappedPtr[kNumPBOs]{nullptr, nullptr, nullptr, nullptr};
-    void* m_pboFences[kNumPBOs]{nullptr, nullptr, nullptr, nullptr};
-    std::atomic<bool> m_pboInUseByWriter[kNumPBOs]{false, false, false, false};
+    static constexpr int kNumPBOs = 6;
+    unsigned int m_pbos[kNumPBOs]{};
+    void* m_pboMappedPtr[kNumPBOs]{};
+    void* m_pboFences[kNumPBOs]{};
+    std::atomic<bool> m_pboInUseByWriter[kNumPBOs]{};
 
     unsigned int m_srcTex = 0;
     unsigned int m_nv12Fbo = 0;
@@ -32,6 +32,9 @@ private:
     int m_uTexLoc = -1;
     int m_uOutSizeLoc = -1;
 
+    int m_pendIdx[kNumPBOs]{};
+    int m_pendHead = 0;
+    int m_pendCount = 0;
     int m_pboWriteIndex = 0;
     int m_pboPrimedCount = 0;
     int m_cachedSrcW = 0;

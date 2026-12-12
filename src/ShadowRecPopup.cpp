@@ -132,7 +132,12 @@ void ShadowRecPopup::rebuildUI() {
     menu->addChild(resetBtn);
 
     // 1-Click Demonlist / Raw Footage Preset (MKV + Direct + 1 Mixed Track + Save on Exit)
-    auto listPill = createPill({ 54.f, 17.f }, NativeTheme::PillDanger, 235);
+    auto* rawMod = Mod::get();
+    bool rawActive = !rawMod->getSettingValue<bool>("replay-buffer-mode")
+        && rawMod->getSettingValue<std::string>("container-format") == "mkv"
+        && rawMod->getSettingValue<std::string>("audio-tracks") == "1 Track (Mixed)"
+        && rawMod->getSettingValue<bool>("save-on-exit");
+    auto listPill = createPill({ 54.f, 17.f }, rawActive ? NativeTheme::PillActive : NativeTheme::PillDanger, 235);
     auto listLbl = CCLabelBMFont::create(Localization::isSpanish() ? "MODO RAW" : "RAW LIST", "bigFont.fnt");
     listLbl->setScale(0.19f / 0.35f);
     listLbl->setColor(NativeTheme::TextWhite);
@@ -711,9 +716,11 @@ void ShadowRecPopup::updateUI(float) {
         nextBannerColor = { 15, 45, 75 };
     } else {
         uint64_t drops = rec.getDroppedOrPaddedFrames();
+        uint64_t aDrops = rec.getAudioDrops();
+        uint64_t vDrops = drops >= aDrops ? drops - aDrops : 0;
         nextStatus = (drops == 0)
             ? std::format("{} [{}] - 0 DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag())
-            : std::format("{} [{}] - {} DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag(), drops);
+            : std::format("{} [{}] - {} VIDEO / {} AUDIO DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag(), vDrops, aDrops);
         nextTextColor = (drops == 0) ? ccColor3B{ 255, 120, 120 } : NativeTheme::TextGold;
         nextBannerColor = { 70, 18, 22 };
     }
@@ -1146,6 +1153,7 @@ void ShadowRecPopup::onApplyListMode(CCObject*) {
             m->setSettingValue<std::string>("record-scope", "Any Level");
             m->setSettingValue<bool>("auto-record-on-enter", true);
             m->setSettingValue<bool>("save-on-exit", true);
+            m->setSettingValue<bool>("auto-replay-on-launch", false);
             m->setSettingValue<bool>("pause-when-minimized", false);
             m->setSettingValue<std::string>("ffmpeg-priority", "Normal");
             m->setSettingValue<std::string>("quality-preset", "Quality");

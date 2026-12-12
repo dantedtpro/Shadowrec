@@ -14,6 +14,8 @@
 #include "Localization.hpp"
 #include "SettingsCache.hpp"
 #include <format>
+#include <thread>
+#include <atomic>
 
 using namespace geode::prelude;
 
@@ -37,10 +39,32 @@ class $modify(ShadowDirector, CCDirector) {
         if (nowMs - lastPollMs < 16) return;
         lastPollMs = nowMs;
 
+        // Privacy/RAM: release the microphone after 30s without an active recording (reopened on next session)
+        static ULONGLONG s_idleSinceMs = 0;
+        if (!RecorderManager::get().isActive()) {
+            if (s_idleSinceMs == 0) s_idleSinceMs = nowMs;
+            else if (nowMs - s_idleSinceMs > 30000 && AudioCapture::get().isMicDeviceRunning()) {
+                // ma_device_uninit can take 100+ ms: never do it on the render thread
+                static std::atomic<bool> s_stopping{false};
+                if (!s_stopping.exchange(true)) {
+                    std::thread([]() {
+                        AudioCapture::get().stopMicrophone();
+                        s_stopping.store(false);
+                    }).detach();
+                }
+            }
+        } else {
+            s_idleSinceMs = 0;
+        }
+
+        // Don't fire hotkeys while a GD text field has keyboard focus (level search, comments, etc.)
+        auto* imeDisp = CCIMEDispatcher::sharedDispatcher();
+        const bool typingInField = imeDisp && imeDisp->hasDelegate();
+
         // 1. Save Clip / Replay Combination
         static bool wasSavePressed = false;
         auto saveKb = cfg.getSaveKeybind();
-        bool isSavePressed = KeybindUtils::isComboPressed(saveKb);
+        bool isSavePressed = !typingInField && KeybindUtils::isComboPressed(saveKb);
         if (isSavePressed && !wasSavePressed) {
             auto& rec = RecorderManager::get();
             if (rec.isActive()) {
@@ -62,7 +86,7 @@ class $modify(ShadowDirector, CCDirector) {
         // 2. Toggle Start / Stop Recording Combination
         static bool wasTogglePressed = false;
         auto toggleKb = cfg.getToggleKeybind();
-        bool isTogglePressed = KeybindUtils::isComboPressed(toggleKb);
+        bool isTogglePressed = !typingInField && KeybindUtils::isComboPressed(toggleKb);
         if (isTogglePressed && !wasTogglePressed) {
             auto& rec = RecorderManager::get();
             if (rec.isActive()) {
@@ -325,7 +349,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
             RecorderManager::get().addChapterMarker(std::format("Complete {} (Att {})", compTag, attNum));
         }
 
-        // C2: Delay completion save by 5.0s so the full end-screen & final frames are always captured!
+        // C2: Delay completion save (setting end-screen-seconds) so the full end-screen & final frames are always captured!
         bool isRep = RecorderManager::get().isReplayBufferMode();
         if (isRep || (scope != "Always in GD" && m_fields->m_startedByLevelEntry)) {
             m_fields->m_pendingCompleteSave = true;
@@ -333,7 +357,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
             m_fields->m_pendingCompleteTag = compTag;
             this->stopActionByTag(774422);
             auto seq = CCSequence::create(
-                CCDelayTime::create(5.0f),
+                CCDelayTime::create(static_cast<float>(std::clamp<int64_t>(Mod::get()->getSettingValue<int64_t>("end-screen-seconds"), 3, 30))),
                 CCCallFunc::create(this, callfunc_selector(ShadowPlayLayer::onDelayedLevelCompleteSave)),
                 nullptr
             );

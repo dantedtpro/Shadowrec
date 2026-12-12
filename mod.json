@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.1",
+	"version": "v1.4.0",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
@@ -98,6 +98,14 @@
 			"default": 20,
 			"min": 1,
 			"max": 99
+		},
+		"end-screen-seconds": {
+			"type": "int",
+			"name": "End Screen Recording Time (s)",
+			"description": "How many seconds to keep recording after beating a level before saving/stopping, so the full end screen is captured.\nRecommended: 8 seconds (10+ for strict Demonlist/AREDL rules).",
+			"default": 8,
+			"min": 3,
+			"max": 30
 		},
 		"save-on-exit": {
 			"type": "bool",
@@ -192,6 +200,84 @@
 				"2 Tracks (Game + Mic Separated)",
 				"1 Track (Mixed)"
 			]
+		},
+		"extra1-enabled": {
+			"type": "bool",
+			"name": "Extra Track 1: Enable",
+			"description": "Records the audio of one application (Discord, browser, music player...) as its own track. Needs Windows 10 2004+. Applies when a new recording starts. OFF = zero cost (no threads, no RAM).",
+			"default": false
+		},
+		"extra1-process": {
+			"type": "string",
+			"name": "Extra Track 1: Application (.exe)",
+			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"default": ""
+		},
+		"extra1-name": {
+			"type": "string",
+			"name": "Extra Track 1: Track Name",
+			"description": "Name shown in your video editor for this track. Empty = application name.",
+			"default": ""
+		},
+		"extra1-volume": {
+			"type": "float",
+			"name": "Extra Track 1: Volume (0.0 - 5.0)",
+			"description": "Volume of this track, adjustable while recording. 0 = muted track. Recommended: 1.0.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 5.0
+		},
+		"extra2-enabled": {
+			"type": "bool",
+			"name": "Extra Track 2: Enable",
+			"description": "Records the audio of one application (Discord, browser, music player...) as its own track. Needs Windows 10 2004+. Applies when a new recording starts. OFF = zero cost (no threads, no RAM).",
+			"default": false
+		},
+		"extra2-process": {
+			"type": "string",
+			"name": "Extra Track 2: Application (.exe)",
+			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"default": ""
+		},
+		"extra2-name": {
+			"type": "string",
+			"name": "Extra Track 2: Track Name",
+			"description": "Name shown in your video editor for this track. Empty = application name.",
+			"default": ""
+		},
+		"extra2-volume": {
+			"type": "float",
+			"name": "Extra Track 2: Volume (0.0 - 5.0)",
+			"description": "Volume of this track, adjustable while recording. 0 = muted track. Recommended: 1.0.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 5.0
+		},
+		"extra3-enabled": {
+			"type": "bool",
+			"name": "Extra Track 3: Enable",
+			"description": "Records the audio of one application (Discord, browser, music player...) as its own track. Needs Windows 10 2004+. Applies when a new recording starts. OFF = zero cost (no threads, no RAM).",
+			"default": false
+		},
+		"extra3-process": {
+			"type": "string",
+			"name": "Extra Track 3: Application (.exe)",
+			"description": "Executable name of the app to capture, e.g. Discord.exe, chrome.exe, spotify.exe. The whole app (all its processes) is captured. If the app is closed, the track stays silent and in sync.",
+			"default": ""
+		},
+		"extra3-name": {
+			"type": "string",
+			"name": "Extra Track 3: Track Name",
+			"description": "Name shown in your video editor for this track. Empty = application name.",
+			"default": ""
+		},
+		"extra3-volume": {
+			"type": "float",
+			"name": "Extra Track 3: Volume (0.0 - 5.0)",
+			"description": "Volume of this track, adjustable while recording. 0 = muted track. Recommended: 1.0.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 5.0
 		},
 		"game-volume": {
 			"type": "float",
@@ -304,6 +390,24 @@
 			"name": "Pause When GD is Minimized",
 			"description": "Pauses both video and audio capture when GD is minimized.\nRecommended: ON.",
 			"default": true
+		},
+		"session-report": {
+			"type": "bool",
+			"name": "Write Session Report (.report.txt)",
+			"description": "Saves a small text file next to each recording with encoder, fps, dropped/padded video frames and audio drops. Useful as integrity evidence for records.\nRecommended: ON.",
+			"default": true
+		},
+		"health-alerts": {
+			"type": "bool",
+			"name": "Recording Health Alerts",
+			"description": "Warns you (only when something is wrong) if the file stops growing or too many frames are being dropped. Nothing is drawn unless there is a problem.\nRecommended: ON.",
+			"default": true
+		},
+		"gpu-nv12-shader": {
+			"type": "bool",
+			"name": "GPU NV12 Conversion (Experimental)",
+			"description": "Converts frames to NV12 on the GPU (less PCIe/RAM bandwidth) but adds render-thread GL state changes and uses point-sampled chroma. Can crash or corrupt video on some older AMD drivers. Recommended: OFF (BGRA is the safest for official records).",
+			"default": false
 		},
 		"ffmpeg-priority": {
 			"name": "FFmpeg Process Priority",

@@ -3,6 +3,7 @@
 #include <vector>
 #include <atomic>
 #include <string>
+#include <mutex>
 
 struct AudioDeviceInfo {
     int index;
@@ -32,7 +33,9 @@ public:
 private:
     AudioCapture() = default;
     void initFMODTap();
-    void initMicrophone();
+    void initMicrophone(int selectedIdx, std::string defName);
+    std::mutex m_micMutex;
+    std::atomic<bool> m_micInitInFlight{false};
 
     int m_gameSampleRate = 48000;
     bool m_initialized = false;

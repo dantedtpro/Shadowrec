@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <string>
 #include <atomic>
+#include "AudioRingBuffer.hpp"
+#include "ProcessAudioCapture.hpp"
+#include <utility>
 #include <mutex>
 #include <condition_variable>
 #include <deque>
@@ -30,68 +33,20 @@ struct SessionChapter {
 };
 
 // Lock-free SPSC power-of-two float ring buffer (zero mutexes, zero heap allocations on real-time audio threads)
-class AudioRingBuffer {
+// Uninitialized byte buffer: unlike std::vector it never zero-fills, so pages are only committed as the ring is written.
+class RawBuf {
 public:
-    static constexpr size_t kCapacity = 131072; // 128K floats = 512 KB (~1.36s of 48kHz stereo)
-    static constexpr size_t kMask = kCapacity - 1;
-
-    void allocate() {
-        if (m_buf.size() != kCapacity) {
-            m_buf.assign(kCapacity, 0.0f);
-        }
-        reset();
-    }
-
-    void release() {
-        reset();
-        m_buf.clear();
-        m_buf.shrink_to_fit();
-    }
-
-    void reset() {
-        m_readIdx.store(0, std::memory_order_relaxed);
-        m_writeIdx.store(0, std::memory_order_relaxed);
-    }
-
-    bool push(const float* data, size_t count) {
-        if (m_buf.empty() || count == 0 || count >= kCapacity) return false;
-        size_t w = m_writeIdx.load(std::memory_order_relaxed);
-        size_t r = m_readIdx.load(std::memory_order_acquire);
-        size_t used = w - r;
-        if (used + count > kCapacity) return false;
-
-        size_t wOff = w & kMask;
-        size_t first = std::min(count, kCapacity - wOff);
-        std::memcpy(m_buf.data() + wOff, data, first * sizeof(float));
-        if (count > first) {
-            std::memcpy(m_buf.data(), data + first, (count - first) * sizeof(float));
-        }
-        m_writeIdx.store(w + count, std::memory_order_release);
-        return true;
-    }
-
-    size_t pop(float* out, size_t maxCount) {
-        if (m_buf.empty() || maxCount == 0) return 0;
-        size_t r = m_readIdx.load(std::memory_order_relaxed);
-        size_t w = m_writeIdx.load(std::memory_order_acquire);
-        size_t avail = w - r;
-        if (avail == 0) return 0;
-
-        size_t toRead = std::min(avail, maxCount);
-        size_t rOff = r & kMask;
-        size_t first = std::min(toRead, kCapacity - rOff);
-        std::memcpy(out, m_buf.data() + rOff, first * sizeof(float));
-        if (toRead > first) {
-            std::memcpy(out + first, m_buf.data(), (toRead - first) * sizeof(float));
-        }
-        m_readIdx.store(r + toRead, std::memory_order_release);
-        return toRead;
-    }
-
+    void resize(size_t n) { m_p = std::make_unique_for_overwrite<uint8_t[]>(n); m_n = n; }
+    uint8_t* data() { return m_p.get(); }
+    uint8_t const* data() const { return m_p.get(); }
+    size_t size() const { return m_n; }
+    bool empty() const { return m_n == 0; }
+    void clear() { m_p.reset(); m_n = 0; }
+    void shrink_to_fit() {}
+    void swap(RawBuf& o) { m_p.swap(o.m_p); std::swap(m_n, o.m_n); }
 private:
-    std::vector<float> m_buf;
-    alignas(64) std::atomic<size_t> m_writeIdx{0};
-    alignas(64) std::atomic<size_t> m_readIdx{0};
+    std::unique_ptr<uint8_t[]> m_p;
+    size_t m_n = 0;
 };
 
 class RecorderManager {
@@ -100,7 +55,7 @@ public:
 
     bool startSession(std::string const& sessionName, int srcWidth, int srcHeight);
     void stopSession(bool keepRecording, std::string const& suffixTag = "");
-    bool saveReplayBuffer(std::string const& customTag = "Replay");
+    bool saveReplayBuffer(std::string const& customTag = "Replay", bool snapshotInWorker = true);
     void addChapterMarker(std::string const& title);
     void recoverOrphanedRecordings();
 
@@ -140,13 +95,18 @@ public:
     void pushGameAudio(const float* pcmData, size_t sampleCount);
     void pushMicAudio(const float* pcmData, size_t sampleCount);
 
+    static constexpr int kMaxExtraTracks = 3;
+    // Per-application tracks (UI meters). Valid only while a session is active.
+    bool extraTrackActive(int i) const { return i >= 0 && i < kMaxExtraTracks && m_extraActive[i]; }
+    ExtraAudioTrack const& extraTrack(int i) const { return m_extraTracks[i]; }
+
 private:
     RecorderManager() = default;
     ~RecorderManager();
 
     std::string resolveVideoEncoder();
     bool launchFFmpegAndPipes(std::filesystem::path const& outFile, bool replayToStdout, std::string const& encoderOverride = "");
-    std::string buildFFmpegCommand(std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic, bool replayToStdout, std::string const& resolvedEncoder);
+    std::string buildFFmpegCommand(std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic, bool replayToStdout, std::string const& resolvedEncoder, std::vector<std::pair<std::string, std::string>> const& extras = {});
 
     void videoWriterLoop(uint64_t sessionToken);
     void gameAudioWriterLoop();
@@ -187,6 +147,9 @@ private:
     HANDLE m_hPipeVideo = INVALID_HANDLE_VALUE;
     HANDLE m_hPipeGameAudio = INVALID_HANDLE_VALUE;
     HANDLE m_hPipeMicAudio = INVALID_HANDLE_VALUE;
+    ExtraAudioTrack m_extraTracks[kMaxExtraTracks];
+    HANDLE m_hPipeExtra[kMaxExtraTracks] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+    bool m_extraActive[kMaxExtraTracks] = {false, false, false};
     HANDLE m_hStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION m_ffmpegProc{};
     HANDLE m_hJobObject = nullptr;
@@ -210,11 +173,13 @@ private:
     HANDLE m_hMicAudioEvent = nullptr;
 
     mutable std::mutex m_replayMutex;
-    std::vector<uint8_t> m_ringBuf;
+    RawBuf m_ringBuf;
     uint64_t m_ringReadPos = 0;
     uint64_t m_ringWritePos = 0;
     std::deque<RingChunkMeta> m_ringMeta;
     void appendToRingBuffer(const uint8_t* data, size_t len);
+    bool copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize);
+    std::atomic<int> m_snapshotsInFlight{0};
 
     std::filesystem::path m_tempFile;
     std::string m_currentSessionName;
