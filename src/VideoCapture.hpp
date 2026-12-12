@@ -43,7 +43,10 @@ private:
     bool m_usePersistent = false;
     bool m_shaderChecked = false;
     bool m_shaderAvailable = false;
+    bool m_nv12ProbeDone = false;
+    bool m_nv12ProbeOk = false;
 
     std::chrono::steady_clock::time_point m_lastFrameTime{};
     double m_accumulator = 0.0;
+    void* m_cachedHwnd = nullptr;
 };

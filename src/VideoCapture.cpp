@@ -291,8 +291,44 @@ bool VideoCapture::initShaderProgram() {
 }
 
 bool VideoCapture::ensureGpuNv12Ready() {
-    if (!Mod::get()->getSettingValue<bool>("gpu-nv12-shader")) return false;
-    return initShaderProgram();
+    if (m_nv12ProbeDone) return m_nv12ProbeOk;
+    m_nv12ProbeDone = true;
+    m_nv12ProbeOk = false;
+
+    // Require OpenGL >= 3.0 for reliable FBO + NPOT textures + GLSL 1.20
+    const char* verStr = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    if (!verStr || verStr[0] < '3' || verStr[0] > '9') return false;
+
+    if (!initShaderProgram()) return false;
+
+    // Drain any pre-existing GL errors before probing FBO support
+    while (glGetError() != GL_NO_ERROR) {}
+
+    GLint prevTex = 0, prevFbo = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
+    GLuint testTex = 0, testFbo = 0;
+    glGenTextures(1, &testTex);
+    glBindTexture(GL_TEXTURE_2D, testTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 24, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    pglGenFramebuffers(1, &testFbo);
+    pglBindFramebuffer(GL_FRAMEBUFFER, testFbo);
+    pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, testTex, 0);
+
+    GLenum fboStatus = pglCheckFramebufferStatus(GL_FRAMEBUFFER);
+    GLenum glErr = glGetError();
+
+    pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+    glBindTexture(GL_TEXTURE_2D, prevTex);
+    if (testFbo) pglDeleteFramebuffers(1, &testFbo);
+    if (testTex) glDeleteTextures(1, &testTex);
+
+    m_nv12ProbeOk = (fboStatus == GL_FRAMEBUFFER_COMPLETE && glErr == GL_NO_ERROR);
+    return m_nv12ProbeOk;
 }
 
 void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool useNv12) {
@@ -464,8 +500,12 @@ void VideoCapture::onSwapBuffers() {
 
     // Check minimized & window resize ONLY at target capture rate (not 360x/sec!)
     if (SettingsCache::get().pauseWhenMinimized.load(std::memory_order_relaxed)) {
-        HDC curDc = wglGetCurrentDC();
-        HWND hwnd = curDc ? WindowFromDC(curDc) : nullptr;
+        HWND hwnd = static_cast<HWND>(m_cachedHwnd);
+        if (!hwnd || !IsWindow(hwnd)) {
+            HDC curDc = wglGetCurrentDC();
+            hwnd = curDc ? WindowFromDC(curDc) : nullptr;
+            m_cachedHwnd = hwnd;
+        }
         bool minimized = (hwnd && IsIconic(hwnd));
         rec.setMinimizedPaused(minimized);
         if (minimized) return;

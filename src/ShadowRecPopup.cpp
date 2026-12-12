@@ -468,28 +468,17 @@ void ShadowRecPopup::rebuildUI() {
     launchBtn->setPosition({ 347.f, 156.f });
     menu->addChild(launchBtn);
 
-    // Row 6: Quick Toggles (Practice Mode + REC Badge)
+    // Row 6: Quick Toggle (Practice Mode)
     bool pracOn = Mod::get()->getSettingValue<bool>("record-practice");
-    auto pracPill = createPill({ 102.f, 14.f }, pracOn ? NativeTheme::PillActive : NativeTheme::PillNeutral, 235);
+    auto pracPill = createPill({ 188.f, 14.f }, pracOn ? NativeTheme::PillActive : NativeTheme::PillNeutral, 235);
     m_pracLabel = CCLabelBMFont::create(Localization::tr(pracOn ? "prac_on" : "prac_off").c_str(), "bigFont.fnt");
     m_pracLabel->setScale(0.19f / 0.35f);
     m_pracLabel->setColor(NativeTheme::TextWhite);
     m_pracLabel->setPosition(pracPill->getContentSize() / 2.f);
     pracPill->addChild(m_pracLabel);
     auto pracBtn = CCMenuItemSpriteExtra::create(pracPill, this, menu_selector(ShadowRecPopup::onTogglePracticeRec));
-    pracBtn->setPosition({ 304.f, 140.f });
+    pracBtn->setPosition({ 347.f, 140.f });
     menu->addChild(pracBtn);
-
-    bool badgeOn = Mod::get()->getSettingValue<bool>("show-indicator");
-    auto badgePill = createPill({ 102.f, 14.f }, badgeOn ? NativeTheme::PillActive : NativeTheme::PillNeutral, 235);
-    m_badgeLabel = CCLabelBMFont::create(Localization::tr(badgeOn ? "badge_on" : "badge_off").c_str(), "bigFont.fnt");
-    m_badgeLabel->setScale(0.19f / 0.35f);
-    m_badgeLabel->setColor(NativeTheme::TextWhite);
-    m_badgeLabel->setPosition(badgePill->getContentSize() / 2.f);
-    badgePill->addChild(m_badgeLabel);
-    auto badgeBtn = CCMenuItemSpriteExtra::create(badgePill, this, menu_selector(ShadowRecPopup::onToggleBadge));
-    badgeBtn->setPosition({ 411.f, 140.f });
-    menu->addChild(badgeBtn);
 
     // ================= RIGHT BOTTOM CARD: HOTKEYS & VIDEO =================
     auto rightBotCard = createCard({ rightCx, 88.f }, { 224.f, 80.f }, NativeTheme::CardDark, 195);
@@ -993,7 +982,6 @@ void ShadowRecPopup::onResetRecommended(CCObject*) {
             m->setSettingValue<std::string>("quality-preset", "Speed");
             m->setSettingValue<std::string>("rate-control", "Constant Quality (CQP/CRF)");
             m->setSettingValue<int64_t>("video-bitrate-mbps", 16);
-            m->setSettingValue<bool>("gpu-nv12-shader", true);
             m->setSettingValue<bool>("pause-when-minimized", true);
             m->setSettingValue<std::string>("container-format", "mp4");
             m->setSettingValue<std::string>("audio-tracks", "2 Tracks (Game + Mic Separated)");
@@ -1004,7 +992,6 @@ void ShadowRecPopup::onResetRecommended(CCObject*) {
             m->setSettingValue<double>("mic-volume", 1.0);
             m->setSettingValue<double>("game-volume", 1.0);
             m->setSettingValue<double>("mic-noise-gate", 0.01);
-            m->setSettingValue<bool>("show-indicator", false);
             SettingsCache::get().refreshAll();
             rebuildUI();
             Notification::create(Localization::tr("reset_done"), NotificationIcon::Success)->show();
@@ -1036,10 +1023,13 @@ void ShadowRecPopup::onSaveClipNow(CCObject*) {
     if (rec.isReplayBufferMode()) {
         rec.saveReplayBuffer("Replay");
     } else {
-        rec.stopSession(true, "Clip");
-        auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
-        VideoCapture::get().reset();
-        rec.startSession("GD_Session", static_cast<int>(sz.width), static_cast<int>(sz.height));
+        rec.addChapterMarker("Manual Highlight");
+        Notification::create(
+            Localization::isSpanish()
+                ? "Marcador guardado (usa Detener / F10 para cerrar el video)"
+                : "Chapter marker saved (use Stop / F10 to finish the video)",
+            NotificationIcon::Info
+        )->show();
     }
 }
 
@@ -1109,12 +1099,6 @@ void ShadowRecPopup::onTogglePracticeRec(CCObject*) {
     rebuildUI();
 }
 
-void ShadowRecPopup::onToggleBadge(CCObject*) {
-    bool next = !Mod::get()->getSettingValue<bool>("show-indicator");
-    Mod::get()->setSettingValue<bool>("show-indicator", next);
-    rebuildUI();
-}
-
 void ShadowRecPopup::onCycleEncoder(CCObject*) {
     auto cur = Mod::get()->getSettingValue<std::string>("video-encoder");
     std::string next = "Auto (GPU)";
@@ -1159,9 +1143,11 @@ void ShadowRecPopup::onApplyListMode(CCObject*) {
             m->setSettingValue<std::string>("container-format", "mkv");
             m->setSettingValue<std::string>("audio-tracks", "1 Track (Mixed)");
             m->setSettingValue<bool>("record-mic", true);
+            m->setSettingValue<std::string>("record-scope", "Any Level");
             m->setSettingValue<bool>("auto-record-on-enter", true);
             m->setSettingValue<bool>("save-on-exit", true);
-            m->setSettingValue<bool>("show-indicator", false);
+            m->setSettingValue<bool>("pause-when-minimized", false);
+            m->setSettingValue<std::string>("ffmpeg-priority", "Normal");
             m->setSettingValue<std::string>("quality-preset", "Quality");
             m->setSettingValue<std::string>("rate-control", "Constant Quality (CQP/CRF)");
             if (m->getSettingValue<int64_t>("video-bitrate-mbps") < 35) {
@@ -1170,7 +1156,7 @@ void ShadowRecPopup::onApplyListMode(CCObject*) {
             SettingsCache::get().refreshAll();
             rebuildUI();
             bool isCpu = (m->getSettingValue<std::string>("video-encoder") == "libx264")
-                || (RecorderManager::get().getActiveEncoderTag() == "CPU");
+                || (RecorderManager::get().getActiveEncoderTag().find("CPU") != std::string::npos);
             if (isCpu) {
                 std::string warn = Localization::isSpanish()
                     ? "Modo RAW activado (aviso: usando CPU libx264, revisa FPS en 1080p60)"

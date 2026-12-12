@@ -46,7 +46,12 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
         }
         rec.pushGameAudio(stereo.data(), stereo.size());
 
-        if (!cfg.recordMic.load(std::memory_order_relaxed) || !AudioCapture::get().isMicHealthy()) {
+        bool wantMic = cfg.recordMic.load(std::memory_order_relaxed);
+        bool micHealthy = AudioCapture::get().isMicHealthy();
+        if (!wantMic || !micHealthy) {
+            if (wantMic && !micHealthy && rec.hasFirstVideoFrameSent()) {
+                rec.recordAudioDrop();
+            }
             int gameRate = std::max(8000, AudioCapture::get().getGameSampleRate());
             size_t micFrames = (gameRate == 48000)
                 ? static_cast<size_t>(length)
@@ -120,8 +125,14 @@ static void micDataCallback(ma_device*, void*, const void* pInput, ma_uint32 fra
         float s = 0.0f;
         if (gateGain > 0.0001f) {
             float boosted = in[i] * micVol * gateGain;
-            // Smooth tanh soft-limiter above 0.85 so screams never harshly clip
-            s = (std::abs(boosted) > 0.85f) ? std::tanh(boosted) : boosted;
+            // C1-continuous soft-limiter above 0.85 (no step discontinuity at threshold)
+            float absB = std::abs(boosted);
+            if (absB > 0.85f) {
+                float sign = (boosted >= 0.0f) ? 1.0f : -1.0f;
+                s = sign * (0.85f + 0.15f * std::tanh((absB - 0.85f) / 0.15f));
+            } else {
+                s = boosted;
+            }
         }
         processed[i * 2] = s;
         processed[i * 2 + 1] = s;
@@ -248,8 +259,9 @@ void AudioCapture::initMicrophone() {
 
 void AudioCapture::restartMicrophone() { initMicrophone(); }
 
-void AudioCapture::shutdown() {
+void AudioCapture::stopMicrophone() {
     m_micRunning.store(false, std::memory_order_relaxed);
+    s_micPeakShared.store(0.0f);
     if (m_maDevice) {
         auto* device = static_cast<ma_device*>(m_maDevice);
         ma_device_uninit(device);
@@ -261,6 +273,21 @@ void AudioCapture::shutdown() {
         ma_context_uninit(ctx);
         delete ctx;
         m_maContext = nullptr;
+    }
+}
+
+void AudioCapture::shutdown() {
+    stopMicrophone();
+    if (m_dspPtr) {
+        auto engine = FMODAudioEngine::sharedEngine();
+        if (engine && engine->m_system) {
+            FMOD::ChannelGroup* masterGroup = nullptr;
+            if (engine->m_system->getMasterChannelGroup(&masterGroup) == FMOD_OK && masterGroup) {
+                masterGroup->removeDSP(static_cast<FMOD::DSP*>(m_dspPtr));
+            }
+        }
+        static_cast<FMOD::DSP*>(m_dspPtr)->release();
+        m_dspPtr = nullptr;
     }
     m_initialized = false;
 }

@@ -50,8 +50,8 @@ public:
         if (key == "auto_launch_off") return es ? "Replay al Abrir GD: NO" : "Replay on GD Launch: OFF";
         if (key == "warn_launch_title") return es ? "Advertencia: Auto-Replay" : "Warning: Auto-Replay";
         if (key == "warn_launch_body") return es
-            ? "Al activar esto, el Replay Buffer empezara a grabar en segundo plano apenas abras Geometry Dash.\n\nConsumira un poco de CPU/GPU y ~100 MB de RAM de forma constante mientras juegas. Quieres activarlo?"
-            : "Enabling this starts the Replay Buffer in the background as soon as Geometry Dash opens.\n\nIt will continuously use a small amount of CPU/GPU and ~100 MB of RAM while playing. Enable it?";
+            ? "Al activar esto, el Replay Buffer empezara a grabar en segundo plano apenas abras Geometry Dash.\n\nConsumira un poco de CPU/GPU y ~55-60 MB de RAM (a 45s / 16 Mbps CQP) de forma constante mientras juegas. Quieres activarlo?"
+            : "Enabling this starts the Replay Buffer in the background as soon as Geometry Dash opens.\n\nIt will continuously use a small amount of CPU/GPU and ~55-60 MB of RAM (at 45s / 16 Mbps CQP) while playing. Enable it?";
         if (key == "activate") return es ? "Activar" : "Enable";
         if (key == "wl_count") return es ? "Whitelist:" : "Whitelist:";
         if (key == "wl_levels_unit") return es ? "niveles" : "levels";
@@ -177,10 +177,10 @@ public:
         if (key == "guide_title") return es ? "Guia Rapida - GD ShadowRec" : "Quick Guide - GD ShadowRec";
         if (key == "guide_body") return es
             ? "## 1. Instalacion de FFmpeg (Unica vez)\n"
-              "El mod busca <cy>ffmpeg.exe</c> automaticamente en Windows, WinGet y C:/ffmpeg/bin. Si lo tenes en otra carpeta, seleccionalo en <cg>Ajustes -> 5. Hotkeys & Paths -> Path to ffmpeg.exe</c>.\n\n"
-              "## 2. Por que conviene sobre shadowrec?\n"
-              "- <cg>0% captura de escritorio:</c> captura directo desde OpenGL con shader GPU NV12 nativo y PBOs persistentes sin frenar tus FPS.\n"
-              "- <cg>RAM minima Zero-Copy (~40 MB):</c> el Replay Buffer recicla bloques en memoria con 0 picos al guardar y 0 desgaste de disco.\n"
+              "El mod busca <cy>ffmpeg.exe</c> automaticamente en Windows, WinGet y C:/ffmpeg/bin. Si lo tenes en otra carpeta, seleccionalo en <cg>Ajustes -> 4. Advanced & Paths -> Path to ffmpeg.exe</c>.\n\n"
+              "## 2. Por que conviene GD ShadowRec?\n"
+              "- <cg>0% captura de escritorio:</c> captura directo desde OpenGL usando PBOs persistentes y DMA BGRA sin captura de escritorio.\n"
+              "- <cg>RAM controlada (~55 MB a 45s):</c> el Replay Buffer guarda el video comprimido en un anillo contiguo en RAM con 0 desgaste de disco hasta guardar.\n"
               "- <cg>Automatizado para GD:</c> guarda solo tus <cy>100%</c>, <cy>New Best</c> y runs desde <cy>StartPos (ej. 42-100%)</c>.\n\n"
               "## 3. Como usarlo cada dia\n"
               "- <cy>Replay (RAM):</c> deja grabando en memoria y toca <cg>F9</c> (o pasa / hace PB en el nivel) para guardar los ultimos segundos al instante.\n"
@@ -191,10 +191,10 @@ public:
               "- Toca cualquier boton amarillo de atajo y presiona la tecla o combinacion que quieras (<cy>ESC</c> cancela).\n"
               "- Si alguna vez queres volver a la configuracion optima, usa el boton <cy>Recom.</c> arriba a la izquierda."
             : "## 1. One-Time FFmpeg Setup\n"
-              "The mod auto-detects <cy>ffmpeg.exe</c> in Windows PATH, WinGet, and C:/ffmpeg/bin. If stored elsewhere, select it in <cg>Settings -> 5. Hotkeys & Paths -> Path to ffmpeg.exe</c>.\n\n"
-              "## 2. Why ShadowRec Over shadowrec?\n"
-              "- <cg>Zero desktop capture overhead:</c> grabs frames directly from OpenGL via native GPU NV12 shader + persistent PBOs without hurting FPS.\n"
-              "- <cg>Ultra-low Zero-Copy RAM (~40 MB):</c> smooth Replay Buffer recycles memory blocks with zero RAM spikes on save and zero disk wear.\n"
+              "The mod auto-detects <cy>ffmpeg.exe</c> in Windows PATH, WinGet, and C:/ffmpeg/bin. If stored elsewhere, select it in <cg>Settings -> 4. Advanced & Paths -> Path to ffmpeg.exe</c>.\n\n"
+              "## 2. Why Use GD ShadowRec?\n"
+              "- <cg>Zero desktop capture overhead:</c> grabs frames directly from OpenGL via persistent PBOs and BGRA DMA without desktop capture overhead.\n"
+              "- <cg>Lean RAM footprint (~55 MB at 45s):</c> the Replay Buffer stores compressed video in a contiguous RAM ring with zero disk wear until you save.\n"
               "- <cg>Built for GD:</c> auto-saves <cy>100%</c>, <cy>New Best</c>, and <cy>StartPos runs (e.g. 42-100%)</c>.\n\n"
               "## 3. Everyday Usage\n"
               "- <cy>Replay (RAM):</c> buffers the last X seconds in memory; press <cg>F9</c> (or beat/PB a level) to save instantly.\n"

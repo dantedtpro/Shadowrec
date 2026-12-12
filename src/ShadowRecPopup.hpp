@@ -20,7 +20,6 @@ protected:
     void onToggleGameMute(cocos2d::CCObject*);
     void onToggleAudioTracks(cocos2d::CCObject*);
     void onTogglePracticeRec(cocos2d::CCObject*);
-    void onToggleBadge(cocos2d::CCObject*);
     void onCycleEncoder(cocos2d::CCObject*);
     void onCycleQuality(cocos2d::CCObject*);
     void onGameSliderChanged(cocos2d::CCObject*);
@@ -82,7 +81,6 @@ protected:
     cocos2d::CCLabelBMFont* m_gameMuteLabel = nullptr;
     cocos2d::CCLabelBMFont* m_tracksLabel = nullptr;
     cocos2d::CCLabelBMFont* m_pracLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_badgeLabel = nullptr;
     cocos2d::CCLabelBMFont* m_encLabel = nullptr;
     cocos2d::CCLabelBMFont* m_qualLabel = nullptr;
     float m_savedGameVolBeforeMute = 1.0f;

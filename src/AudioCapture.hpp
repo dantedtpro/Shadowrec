@@ -16,6 +16,7 @@ public:
     void init();
     void ensureMicrophoneReady();
     void restartMicrophone();
+    void stopMicrophone();
     void shutdown();
 
     int getGameSampleRate() const { return m_gameSampleRate; }

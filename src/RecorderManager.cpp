@@ -21,9 +21,10 @@ RecorderManager::~RecorderManager() {
     m_active.store(false);
     m_stopThreads.store(true);
     m_videoCv.notify_all();
-    m_gameAudioCv.notify_all();
-    m_micAudioCv.notify_all();
+    if (m_hGameAudioEvent) SetEvent(m_hGameAudioEvent);
+    if (m_hMicAudioEvent) SetEvent(m_hMicAudioEvent);
     cleanupHandles();
+    AudioCapture::get().stopMicrophone();
     if (m_ffmpegProc.hProcess) {
         WaitForSingleObject(m_ffmpegProc.hProcess, 3000);
         CloseHandle(m_ffmpegProc.hProcess);
@@ -35,6 +36,9 @@ RecorderManager::~RecorderManager() {
     if (m_gameAudioThread.joinable()) m_gameAudioThread.detach();
     if (m_micAudioThread.joinable()) m_micAudioThread.detach();
     if (m_replayReaderThread.joinable()) m_replayReaderThread.detach();
+    if (m_hGameAudioEvent) { CloseHandle(m_hGameAudioEvent); m_hGameAudioEvent = nullptr; }
+    if (m_hMicAudioEvent) { CloseHandle(m_hMicAudioEvent); m_hMicAudioEvent = nullptr; }
+    if (m_hJobObject) { CloseHandle(m_hJobObject); m_hJobObject = nullptr; }
 }
 
 static std::string sanitizeFilename(std::string name) {
@@ -119,6 +123,8 @@ static void enforceClipsFolderLimitAsync(std::filesystem::path outDir) {
             if (fname.rfind(".temp_rec_", 0) == 0 || fname.rfind("Recovered_", 0) == 0) continue;
             auto ext = entry.path().extension().string();
             if (ext != ".mp4" && ext != ".mkv") continue;
+            // Never auto-delete 100% completions or Personal Best clips!
+            if (fname.find("100%") != std::string::npos || fname.find("_PB_") != std::string::npos) continue;
             // Only manage files matching GD ShadowRec's _YYYY-MM-DD_HH-MM-SS naming convention
             auto stem = entry.path().stem().string();
             if (stem.size() < 20) continue;
@@ -426,35 +432,48 @@ std::string RecorderManager::buildFFmpegCommand(
         }
     }
 
+    int micOffsetMs = SettingsCache::get().micSyncOffsetMs.load(std::memory_order_relaxed);
+    std::string micFilter = "aresample=async=1:first_pts=0";
+    if (micOffsetMs < 0) {
+        // Negative offset: trim initial mic lag so clicks shift earlier to match gameplay
+        double trimSec = static_cast<double>(-micOffsetMs) / 1000.0;
+        micFilter = std::format("atrim=start={:.3f},asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0", trimSec);
+    } else if (micOffsetMs > 0) {
+        // Positive offset: delay mic slightly if clicks arrive early
+        micFilter = std::format("adelay={}|{},aresample=async=1:first_pts=0", micOffsetMs, micOffsetMs);
+    }
+
     std::string audioMapArgs;
     if (tracksMode == "1 Track (Mixed)") {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[g];[2:a]aresample=async=1:first_pts=0[m];[g][m]amix=inputs=2:duration=shortest:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
-            aEncoder, audioBitrate
+            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[g];[2:a]{}[m];[g][m]amix=inputs=2:duration=shortest:normalize=0[aout]\" -map 0:v -map \"[aout]\" -c:a {} -b:a {}k",
+            micFilter, aEncoder, audioBitrate
         );
     } else {
         audioMapArgs = std::format(
-            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[a1];[2:a]aresample=async=1:first_pts=0[a2]\" -map 0:v -map \"[a1]\" -map \"[a2]\" -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"",
-            aEncoder, audioBitrate
+            "-filter_complex \"[1:a]aresample=async=1:first_pts=0[a1];[2:a]{}[a2]\" -map 0:v -map \"[a1]\" -map \"[a2]\" -c:a {} -b:a {}k -metadata:s:a:0 title=\"Game Audio\" -metadata:s:a:1 title=\"Microphone\"",
+            micFilter, aEncoder, audioBitrate
         );
     }
 
+    std::string hevcTag = ((vEncoder == "hevc_nvenc" || vEncoder == "hevc_amf") && container == "mp4") ? "-tag:v hvc1 " : "";
     std::string outputTarget;
     if (replayToStdout) {
         outputTarget = "-f mpegts -muxdelay 0 -muxpreload 0 -flush_packets 1 -mpegts_flags +resend_headers pipe:1";
     } else {
-        std::string extraOut = (container == "mp4") ? "-movflags +faststart" : "";
+        // Fragmented MP4 is crash-safe AND avoids multi-minute +faststart rewrites at session end
+        std::string extraOut = (container == "mp4") ? (hevcTag + "-movflags +frag_keyframe+empty_moov+default_base_moof") : "";
         outputTarget = std::format("{} \"{}\"", extraOut, outFile.string());
     }
 
     if (m_nv12Pipeline.load()) {
-        // Direct GPU-converted NV12 stream: zero CPU vflip, zero CPU scaling, zero swscale RGB->YUV!
+        // Direct GPU-converted NV12 stream: 62.5% less RAM/PCIe + zero CPU vflip, scaling, or swscale!
         return std::format(
             "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
-            "-f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
-            "-f f32le -ar {} -ac 2 -i \"{}\" "
-            "-f f32le -ar 48000 -ac 2 -i \"{}\" "
-            "-color_primaries bt709 -color_trc bt709 -colorspace bt709 {} {} {}",
+            "-thread_queue_size 512 -f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i \"{}\" "
+            "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
+            "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
+            "-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
             ffmpegPath.string(), m_outWidth, m_outHeight, m_fps, pipeVid,
             gameSampleRate, pipeGame, pipeMic, vArgs, audioMapArgs, outputTarget
         );
@@ -462,9 +481,9 @@ std::string RecorderManager::buildFFmpegCommand(
 
     return std::format(
         "\"{}\" -y -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 "
-        "-f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
-        "-f f32le -ar {} -ac 2 -i \"{}\" "
-        "-f f32le -ar 48000 -ac 2 -i \"{}\" "
+        "-thread_queue_size 512 -f rawvideo -pix_fmt bgra -s {}x{} -r {} -i \"{}\" "
+        "-thread_queue_size 512 -f f32le -ar {} -ac 2 -i \"{}\" "
+        "-thread_queue_size 512 -f f32le -ar 48000 -ac 2 -i \"{}\" "
         "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
         ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
         gameSampleRate, pipeGame, pipeMic, vfFilter, vArgs, audioMapArgs, outputTarget
@@ -475,17 +494,19 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2) : static_cast<DWORD>(m_srcWidth * m_srcHeight * 4);
     static std::atomic<uint64_t> s_pipeSessionId{0};
     uint64_t sid = ++s_pipeSessionId;
-    std::string pipeVidStr = std::format(R"(\\.\pipe\gd_shadowrec_vid_{})", sid);
-    std::string pipeGameStr = std::format(R"(\\.\pipe\gd_shadowrec_game_{})", sid);
-    std::string pipeMicStr = std::format(R"(\\.\pipe\gd_shadowrec_mic_{})", sid);
+    DWORD pid = GetCurrentProcessId();
+    std::string pipeVidStr = std::format(R"(\\.\pipe\gd_shadowrec_vid_{}_{})", pid, sid);
+    std::string pipeGameStr = std::format(R"(\\.\pipe\gd_shadowrec_game_{}_{})", pid, sid);
+    std::string pipeMicStr = std::format(R"(\\.\pipe\gd_shadowrec_mic_{}_{})", pid, sid);
     const char* pipeVidName = pipeVidStr.c_str();
     const char* pipeGameName = pipeGameStr.c_str();
     const char* pipeMicName = pipeMicStr.c_str();
 
-    // Lean pipe buffers (1x frameBytes) to minimize kernel-mode RAM usage
-    m_hPipeVideo = CreateNamedPipeA(pipeVidName, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, frameBytes, 0, 0, nullptr);
-    m_hPipeGameAudio = CreateNamedPipeA(pipeGameName, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 0, 0, nullptr);
-    m_hPipeMicAudio = CreateNamedPipeA(pipeMicName, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 0, 0, nullptr);
+    // Lean pipe buffers + reject remote clients for local-only security
+    DWORD pipeMode = PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    m_hPipeVideo = CreateNamedPipeA(pipeVidName, PIPE_ACCESS_OUTBOUND, pipeMode, 1, frameBytes, 0, 0, nullptr);
+    m_hPipeGameAudio = CreateNamedPipeA(pipeGameName, PIPE_ACCESS_OUTBOUND, pipeMode, 1, 65536, 0, 0, nullptr);
+    m_hPipeMicAudio = CreateNamedPipeA(pipeMicName, PIPE_ACCESS_OUTBOUND, pipeMode, 1, 65536, 0, 0, nullptr);
 
     if (m_hPipeVideo == INVALID_HANDLE_VALUE || m_hPipeGameAudio == INVALID_HANDLE_VALUE || m_hPipeMicAudio == INVALID_HANDLE_VALUE) {
         cleanupHandles();
@@ -538,10 +559,11 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     ZeroMemory(&m_ffmpegProc, sizeof(m_ffmpegProc));
     m_ffmpegFailed.store(false, std::memory_order_relaxed);
 
-    // Launch FFmpeg at BELOW_NORMAL_PRIORITY_CLASS so Windows ALWAYS prioritizes Geometry Dash
+    std::string prioSetting = Mod::get()->getSettingValue<std::string>("ffmpeg-priority");
+    DWORD prioFlags = (prioSetting == "Normal") ? NORMAL_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS;
     BOOL ok = CreateProcessA(
         nullptr, cmd.data(), nullptr, nullptr, inheritHandles,
-        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+        CREATE_NO_WINDOW | prioFlags,
         nullptr, nullptr, &si, &m_ffmpegProc
     );
     if (hStdoutWrite != INVALID_HANDLE_VALUE) CloseHandle(hStdoutWrite);
@@ -552,6 +574,19 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
         cleanupHandles();
         promptDownloadFFmpegIfMissing();
         return false;
+    }
+
+    // Attach FFmpeg to a Win32 Job Object so if GD crashes hard, FFmpeg never becomes a zombie process
+    if (!m_hJobObject) {
+        m_hJobObject = CreateJobObjectA(nullptr, nullptr);
+        if (m_hJobObject) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+            jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(m_hJobObject, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        }
+    }
+    if (m_hJobObject && m_ffmpegProc.hProcess) {
+        AssignProcessToJobObject(m_hJobObject, m_ffmpegProc.hProcess);
     }
 
     // Quick check: if a GPU encoder exited immediately due to unsupported driver, fallback to libx264 automatically
@@ -569,16 +604,17 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
         }
     }
 
+    uint64_t tok = m_sessionToken.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_stopThreads.store(false);
     m_writerRunning.store(true, std::memory_order_release);
-    m_videoThread = std::thread(&RecorderManager::videoWriterLoop, this);
+    m_videoThread = std::thread(&RecorderManager::videoWriterLoop, this, tok);
     m_gameAudioThread = std::thread(&RecorderManager::gameAudioWriterLoop, this);
     m_micAudioThread = std::thread(&RecorderManager::micAudioWriterLoop, this);
     if (replayToStdout) {
         m_replayReaderThread = std::thread(&RecorderManager::replayStdoutReaderLoop, this);
     }
     if (m_watchdogThread.joinable()) m_watchdogThread.join();
-    m_watchdogThread = std::thread(&RecorderManager::ffmpegWatchdogLoop, this);
+    m_watchdogThread = std::thread(&RecorderManager::ffmpegWatchdogLoop, this, tok);
     return true;
 }
 
@@ -610,12 +646,27 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     else if (res == "854x480") { m_outWidth = 852; m_outHeight = 480; }
     else { m_outWidth = m_srcWidth; m_outHeight = m_srcHeight; }
 
-    // Safe RGB24 path avoids OpenGL 2.1/4.6 compatibility shader crashes on AMD drivers
-    m_nv12Pipeline.store(false);
+    // Ensure output dimensions are valid for NV12 (width multiple of 4, height even)
+    m_outWidth &= ~3;
+    m_outHeight &= ~1;
+    if (m_outWidth <= 0 || m_outHeight <= 0) return false;
+
+    // Auto-enable GPU NV12 pipeline if GL >= 3.0 + shader + FBO probe passes; safe BGRA fallback otherwise
+    bool useNv12 = VideoCapture::get().ensureGpuNv12Ready();
+    m_nv12Pipeline.store(useNv12);
+
+    // Allocate fixed lock-free SPSC audio ring buffers (zero mutexes & zero mallocs during gameplay)
+    m_gameAudioRing.allocate();
+    m_micAudioRing.allocate();
+    if (!m_hGameAudioEvent) m_hGameAudioEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    if (!m_hMicAudioEvent) m_hMicAudioEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    if (m_hGameAudioEvent) ResetEvent(m_hGameAudioEvent);
+    if (m_hMicAudioEvent) ResetEvent(m_hMicAudioEvent);
 
     m_firstVideoFrameSent.store(false, std::memory_order_release);
     m_droppedFrames.store(0, std::memory_order_relaxed);
     m_paddedFrames.store(0, std::memory_order_relaxed);
+    m_audioDrops.store(0, std::memory_order_relaxed);
     m_sessionStartTime = std::chrono::steady_clock::now();
     {
         std::lock_guard lock(m_chaptersMutex);
@@ -633,7 +684,24 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
             m_ringReadPos = 0;
             m_ringWritePos = 0;
             if (m_ringBuf.empty()) {
-                m_ringBuf.resize(16 * 1024 * 1024); // Start with clean 16 MB contiguous ring
+                // Pre-size ring buffer once based on replay duration & bitrate to avoid mid-game reallocations
+                int secs = std::clamp(static_cast<int>(mod->getSettingValue<int64_t>("replay-seconds")), 5, 300);
+                int mbps = std::clamp(static_cast<int>(mod->getSettingValue<int64_t>("video-bitrate-mbps")), 4, 80);
+                size_t estBytes = static_cast<size_t>((static_cast<double>(secs) * static_cast<double>(mbps) / 8.0) * 0.75 * 1024.0 * 1024.0);
+                estBytes = std::clamp<size_t>(estBytes, 12ULL * 1024 * 1024, 192ULL * 1024 * 1024);
+                // Round to 4 MB boundary and cap to safe fraction of free system RAM
+                estBytes = ((estBytes + (4ULL * 1024 * 1024 - 1)) / (4ULL * 1024 * 1024)) * (4ULL * 1024 * 1024);
+                MEMORYSTATUSEX ms{};
+                ms.dwLength = sizeof(ms);
+                if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPhys > 0) {
+                    size_t safeAvail = static_cast<size_t>(ms.ullAvailPhys / 8);
+                    estBytes = std::min(estBytes, std::max<size_t>(8ULL * 1024 * 1024, safeAvail));
+                }
+                try {
+                    m_ringBuf.resize(estBytes);
+                } catch (std::bad_alloc const&) {
+                    m_ringBuf.resize(8ULL * 1024 * 1024);
+                }
             }
         }
         if (!launchFFmpegAndPipes({}, true)) return false;
@@ -641,6 +709,23 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
         return true;
     }
 
+    {
+        std::error_code spEc;
+        auto outDirCheck = getResolvedOutputDir();
+        auto spInfo = std::filesystem::space(outDirCheck, spEc);
+        if (!spEc && spInfo.available < 500ULL * 1024ULL * 1024ULL) {
+            AudioCapture::get().stopMicrophone();
+            Loader::get()->queueInMainThread([]() {
+                Notification::create(
+                    Localization::isSpanish()
+                        ? "Poco espacio en disco (<500 MB)! Libera espacio para grabar."
+                        : "Low disk space (<500 MB)! Free up space before recording.",
+                    NotificationIcon::Error
+                )->show();
+            });
+            return false;
+        }
+    }
     std::string ext = mod->getSettingValue<std::string>("container-format");
     auto startTs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     m_tempFile = getResolvedOutputDir() / std::format(".temp_rec_{}.{}", startTs, ext);
@@ -686,7 +771,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     }
 
     m_stopThreads.store(true);
-    m_videoCv.notify_all(); m_gameAudioCv.notify_all(); m_micAudioCv.notify_all();
+    m_videoCv.notify_all(); if (m_hGameAudioEvent) SetEvent(m_hGameAudioEvent); if (m_hMicAudioEvent) SetEvent(m_hMicAudioEvent);
 
     auto joinThreadSafely = [&](std::thread& th, HANDLE pipeHandle) {
         if (!th.joinable()) return;
@@ -729,10 +814,9 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     if (m_watchdogThread.joinable()) m_watchdogThread.join();
     cleanupHandles();
 
-    { std::lock_guard lock(m_gameAudioMutex); m_gameAudioQueue.clear(); }
-    { std::lock_guard lock(m_micAudioMutex); m_micAudioQueue.clear(); }
+    m_gameAudioRing.release();
+    m_micAudioRing.release();
     { std::lock_guard lock(m_poolMutex); m_framePool.clear(); m_framePool.shrink_to_fit(); }
-    { std::lock_guard lock(m_audioPoolMutex); m_audioPool.clear(); m_audioPool.shrink_to_fit(); }
     if (wasReplay) {
         std::lock_guard lock(m_replayMutex);
         m_ringMeta.clear();
@@ -781,7 +865,8 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         }
 
         auto ts = formatLocalTimestamp();
-        auto finalPath = tempFileCopy.parent_path() / std::format("{}{}_{}.{}", safeName, tagPart, ts, ext);
+        std::string incompleteTag = ffmpegExitedCleanly ? "" : "_Incomplete";
+        auto finalPath = tempFileCopy.parent_path() / std::format("{}{}{}_{}.{}", safeName, tagPart, incompleteTag, ts, ext);
         bool savedOk = false;
 
         // Automatically embed chapter markers for long sessions with >= 1 highlight/death marker
@@ -841,13 +926,13 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         }
 
         if (savedOk) {
-            Loader::get()->queueInMainThread([finalPath, totalDrops]() {
-                std::string suffix = (totalDrops == 0)
-                    ? " [0 drops - OK]"
-                    : std::format(" [{} drops/pad]", totalDrops);
+            Loader::get()->queueInMainThread([finalPath, totalDrops, ffmpegExitedCleanly]() {
+                std::string suffix = !ffmpegExitedCleanly
+                    ? " [TIMEOUT - INCOMPLETE]"
+                    : ((totalDrops == 0) ? " [0 drops - OK]" : std::format(" [{} drops/pad]", totalDrops));
                 Notification::create(
                     Localization::tr("clip_saved") + finalPath.filename().string() + suffix,
-                    totalDrops == 0 ? NotificationIcon::Success : NotificationIcon::Warning
+                    (ffmpegExitedCleanly && totalDrops == 0) ? NotificationIcon::Success : NotificationIcon::Warning
                 )->show();
                 enforceClipsFolderLimitAsync(finalPath.parent_path());
             });
@@ -866,25 +951,57 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
     if (!data || len == 0) return;
     size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
     size_t cap = m_ringBuf.size();
+    constexpr size_t kHardMaxRingBytes = 512ULL * 1024 * 1024; // Never exceed 512 MB for Replay RAM
 
     if (used + len > cap) {
-        // Grow contiguous ring buffer cleanly (rounded to 4 MB increments) without fragmentation
-        size_t minNeeded = used + len;
-        size_t newCap = std::max<size_t>(cap == 0 ? (16 * 1024 * 1024) : (cap + cap / 2), minNeeded);
-        newCap = ((newCap + (4 * 1024 * 1024 - 1)) / (4 * 1024 * 1024)) * (4 * 1024 * 1024);
-        std::vector<uint8_t> grown(newCap);
-        if (used > 0 && cap > 0) {
-            size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
-            size_t firstPart = std::min(used, cap - rOff);
-            std::memcpy(grown.data(), m_ringBuf.data() + rOff, firstPart);
-            if (used > firstPart) {
-                std::memcpy(grown.data() + firstPart, m_ringBuf.data(), used - firstPart);
+        // Check system RAM pressure before growing so GD NEVER swaps or OOM-crashes
+        bool ramTight = false;
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms)) {
+            if (ms.dwMemoryLoad >= 90 || ms.ullAvailPhys < (512ULL * 1024 * 1024)) {
+                ramTight = true;
             }
         }
-        m_ringBuf.swap(grown);
-        m_ringReadPos = 0;
-        m_ringWritePos = used;
-        cap = newCap;
+
+        size_t minNeeded = used + len;
+        size_t newCap = std::max<size_t>(cap == 0 ? (12 * 1024 * 1024) : (cap + cap / 2), minNeeded);
+        newCap = ((newCap + (4 * 1024 * 1024 - 1)) / (4 * 1024 * 1024)) * (4 * 1024 * 1024);
+
+        bool grew = false;
+        if (!ramTight && newCap <= kHardMaxRingBytes) {
+            try {
+                std::vector<uint8_t> grown(newCap);
+                if (used > 0 && cap > 0) {
+                    size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
+                    size_t firstPart = std::min(used, cap - rOff);
+                    std::memcpy(grown.data(), m_ringBuf.data() + rOff, firstPart);
+                    if (used > firstPart) {
+                        std::memcpy(grown.data() + firstPart, m_ringBuf.data(), used - firstPart);
+                    }
+                }
+                m_ringBuf.swap(grown);
+                m_ringReadPos = 0;
+                m_ringWritePos = used;
+                cap = newCap;
+                grew = true;
+            } catch (std::bad_alloc const&) {
+                grew = false;
+            }
+        }
+
+        // If RAM is tight or at safety cap, evict oldest chunks cleanly to make room instead of crashing
+        if (!grew) {
+            if (cap == 0 || len > cap) return;
+            while (!m_ringMeta.empty() && (static_cast<size_t>(m_ringWritePos - m_ringReadPos) + len > cap)) {
+                m_ringReadPos += m_ringMeta.front().length;
+                m_ringMeta.pop_front();
+            }
+            if (static_cast<size_t>(m_ringWritePos - m_ringReadPos) + len > cap) {
+                m_ringReadPos = m_ringWritePos;
+                m_ringMeta.clear();
+            }
+        }
     }
 
     size_t wOff = static_cast<size_t>(m_ringWritePos % cap);
@@ -899,99 +1016,42 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
 bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
     if (!m_isReplayBuffer.load()) return false;
 
-    // Flat contiguous snapshot: at most 2 memcpy calls around the ring boundary (~1-2 ms)
-    std::vector<uint8_t> snapshot;
+    // Step 1: Pre-allocate snapshot buffer OUTSIDE m_replayMutex so VirtualAlloc never stalls FFmpeg's reader
+    size_t estUsed = 0;
+    {
+        std::lock_guard lock(m_replayMutex);
+        estUsed = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
+    }
+    if (estUsed == 0) return false;
+
+    size_t allocCap = estUsed + (1024 * 1024); // +1 MB headroom for concurrent writes
+    std::unique_ptr<uint8_t[]> snapBuf;
+    try {
+        snapBuf = std::make_unique_for_overwrite<uint8_t[]>(allocCap);
+    } catch (std::bad_alloc const&) {
+        return false;
+    }
+
+    // Step 2: Hold m_replayMutex ONLY for the raw contiguous memcpy
+    size_t snapSize = 0;
     {
         std::lock_guard lock(m_replayMutex);
         size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
         size_t cap = m_ringBuf.size();
         if (used == 0 || cap == 0) return false;
-        snapshot.resize(used);
+        if (used > allocCap) {
+            snapBuf = std::make_unique_for_overwrite<uint8_t[]>(used);
+            allocCap = used;
+        }
+        snapSize = used;
         size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
         size_t firstPart = std::min(used, cap - rOff);
-        std::memcpy(snapshot.data(), m_ringBuf.data() + rOff, firstPart);
+        std::memcpy(snapBuf.get(), m_ringBuf.data() + rOff, firstPart);
         if (used > firstPart) {
-            std::memcpy(snapshot.data() + firstPart, m_ringBuf.data(), used - firstPart);
+            std::memcpy(snapBuf.get() + firstPart, m_ringBuf.data(), used - firstPart);
         }
     }
-    if (snapshot.empty()) return false;
-
-    // C7: True MPEG-TS video keyframe alignment (learn video PID from PAT/PMT, prepend PAT+PMT, cut at video IDR)
-    size_t startOffset = 0;
-    std::vector<uint8_t> cachedPatPmt;
-    {
-        constexpr size_t kTsPkt = 188;
-        uint16_t pmtPid = 0xFFFF;
-        uint16_t videoPid = 0xFFFF;
-        size_t patPos = std::string::npos;
-        size_t pmtPos = std::string::npos;
-
-        // Pass 1: discover PAT, PMT, and elementary video stream PID (H.264=0x1B, HEVC=0x24)
-        size_t headerScan = std::min<size_t>(snapshot.size(), 1024 * 1024);
-        for (size_t i = 0; i + kTsPkt <= headerScan; ) {
-            if (snapshot[i] != 0x47) { ++i; continue; }
-            bool pusi = (snapshot[i + 1] & 0x40) != 0;
-            uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
-            uint8_t afc = (snapshot[i + 3] >> 4) & 0x03;
-            size_t payloadOff = 4;
-            if (afc == 3) payloadOff += 1 + snapshot[i + 4];
-            if ((afc == 1 || afc == 3) && pusi && payloadOff < kTsPkt) {
-                size_t secStart = payloadOff + 1 + snapshot[i + payloadOff];
-                if (pid == 0x0000 && pmtPid == 0xFFFF && secStart + 12 < kTsPkt) {
-                    patPos = i;
-                    uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
-                    size_t progEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
-                    for (size_t p = secStart + 8; p + 4 <= progEnd; p += 4) {
-                        uint16_t progNum = (static_cast<uint16_t>(snapshot[i + p]) << 8) | snapshot[i + p + 1];
-                        if (progNum != 0) {
-                            pmtPid = ((static_cast<uint16_t>(snapshot[i + p + 2] & 0x1F)) << 8) | snapshot[i + p + 3];
-                            break;
-                        }
-                    }
-                } else if (pmtPid != 0xFFFF && pid == pmtPid && videoPid == 0xFFFF && secStart + 12 < kTsPkt) {
-                    pmtPos = i;
-                    uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
-                    uint16_t progInfoLen = ((static_cast<uint16_t>(snapshot[i + secStart + 10] & 0x0F)) << 8) | snapshot[i + secStart + 11];
-                    size_t esStart = secStart + 12 + progInfoLen;
-                    size_t esEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
-                    for (size_t p = esStart; p + 5 <= esEnd; ) {
-                        uint8_t sType = snapshot[i + p];
-                        uint16_t esPid = ((static_cast<uint16_t>(snapshot[i + p + 1] & 0x1F)) << 8) | snapshot[i + p + 2];
-                        uint16_t esInfoLen = ((static_cast<uint16_t>(snapshot[i + p + 3] & 0x0F)) << 8) | snapshot[i + p + 4];
-                        if (sType == 0x1B || sType == 0x24) {
-                            videoPid = esPid;
-                            break;
-                        }
-                        p += 5 + esInfoLen;
-                    }
-                }
-            }
-            if (videoPid != 0xFFFF) break;
-            i += kTsPkt;
-        }
-
-        // Pass 2: find first video IDR packet (PID == videoPid && PUSI && RAI)
-        if (videoPid != 0xFFFF) {
-            size_t maxScan = std::min(snapshot.size(), snapshot.size() * 45 / 100);
-            for (size_t i = 0; i + kTsPkt <= maxScan; ) {
-                if (snapshot[i] != 0x47) { ++i; continue; }
-                bool pusi = (snapshot[i + 1] & 0x40) != 0;
-                uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
-                bool hasAdapt = (snapshot[i + 3] & 0x20) != 0;
-                bool isRai = hasAdapt && (snapshot[i + 4] > 0) && ((snapshot[i + 5] & 0x40) != 0);
-                if (pid == videoPid && pusi && isRai) {
-                    startOffset = i;
-                    if (patPos != std::string::npos && pmtPos != std::string::npos) {
-                        cachedPatPmt.reserve(kTsPkt * 2);
-                        cachedPatPmt.insert(cachedPatPmt.end(), snapshot.begin() + patPos, snapshot.begin() + patPos + kTsPkt);
-                        cachedPatPmt.insert(cachedPatPmt.end(), snapshot.begin() + pmtPos, snapshot.begin() + pmtPos + kTsPkt);
-                    }
-                    break;
-                }
-                i += kTsPkt;
-            }
-        }
-    }
+    if (!snapBuf || snapSize == 0) return false;
 
     auto ts = formatLocalTimestamp();
     std::string ext = Mod::get()->getSettingValue<std::string>("container-format");
@@ -1004,14 +1064,107 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
         ffmpegPath.string(), extraOut, finalPath.string()
     );
 
-    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapshot), patPmt = std::move(cachedPatPmt), startOffset]() mutable {
+    // Step 3: Run PAT/PMT + video IDR keyframe scan AND FFmpeg remux completely off the main thread (0 gameplay hitch!)
+    std::thread([cmd = std::move(cmd), finalPath, data = std::move(snapBuf), dataSize = snapSize]() mutable {
+        uint8_t* snapshot = data.get();
+        size_t startOffset = 0;
+        std::vector<uint8_t> patPmt;
+        {
+            constexpr size_t kTsPkt = 188;
+            uint16_t pmtPid = 0xFFFF;
+            uint16_t videoPid = 0xFFFF;
+            size_t patPos = std::string::npos;
+            size_t pmtPos = std::string::npos;
+
+            size_t headerScan = std::min<size_t>(dataSize, 1024 * 1024);
+            for (size_t i = 0; i + kTsPkt <= headerScan; ) {
+                if (snapshot[i] != 0x47) { ++i; continue; }
+                bool pusi = (snapshot[i + 1] & 0x40) != 0;
+                uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
+                uint8_t afc = (snapshot[i + 3] >> 4) & 0x03;
+                size_t payloadOff = 4;
+                if (afc == 3) payloadOff += 1 + snapshot[i + 4];
+                if ((afc == 1 || afc == 3) && pusi && payloadOff < kTsPkt) {
+                    size_t secStart = payloadOff + 1 + snapshot[i + payloadOff];
+                    if (pid == 0x0000 && pmtPid == 0xFFFF && secStart + 12 < kTsPkt) {
+                        patPos = i;
+                        uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
+                        size_t progEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
+                        for (size_t p = secStart + 8; p + 4 <= progEnd; p += 4) {
+                            uint16_t progNum = (static_cast<uint16_t>(snapshot[i + p]) << 8) | snapshot[i + p + 1];
+                            if (progNum != 0) {
+                                pmtPid = ((static_cast<uint16_t>(snapshot[i + p + 2] & 0x1F)) << 8) | snapshot[i + p + 3];
+                                break;
+                            }
+                        }
+                    } else if (pmtPid != 0xFFFF && pid == pmtPid && videoPid == 0xFFFF && secStart + 12 < kTsPkt) {
+                        pmtPos = i;
+                        uint16_t secLen = ((static_cast<uint16_t>(snapshot[i + secStart + 1] & 0x0F)) << 8) | snapshot[i + secStart + 2];
+                        uint16_t progInfoLen = ((static_cast<uint16_t>(snapshot[i + secStart + 10] & 0x0F)) << 8) | snapshot[i + secStart + 11];
+                        size_t esStart = secStart + 12 + progInfoLen;
+                        size_t esEnd = std::min<size_t>(kTsPkt, secStart + 3 + secLen - 4);
+                        for (size_t p = esStart; p + 5 <= esEnd; ) {
+                            uint8_t sType = snapshot[i + p];
+                            uint16_t esPid = ((static_cast<uint16_t>(snapshot[i + p + 1] & 0x1F)) << 8) | snapshot[i + p + 2];
+                            uint16_t esInfoLen = ((static_cast<uint16_t>(snapshot[i + p + 3] & 0x0F)) << 8) | snapshot[i + p + 4];
+                            if (sType == 0x1B || sType == 0x24) {
+                                videoPid = esPid;
+                                break;
+                            }
+                            p += 5 + esInfoLen;
+                        }
+                    }
+                }
+                if (videoPid != 0xFFFF) break;
+                i += kTsPkt;
+            }
+
+            if (videoPid != 0xFFFF) {
+                size_t maxScan = std::min(dataSize, dataSize * 45 / 100);
+                for (size_t i = 0; i + kTsPkt <= maxScan; ) {
+                    if (snapshot[i] != 0x47) { ++i; continue; }
+                    bool pusi = (snapshot[i + 1] & 0x40) != 0;
+                    uint16_t pid = ((static_cast<uint16_t>(snapshot[i + 1] & 0x1F)) << 8) | snapshot[i + 2];
+                    bool hasAdapt = (snapshot[i + 3] & 0x20) != 0;
+                    bool isRai = hasAdapt && (snapshot[i + 4] > 0) && ((snapshot[i + 5] & 0x40) != 0);
+                    if (pid == videoPid && pusi && isRai) {
+                        startOffset = i;
+                        if (patPos != std::string::npos && pmtPos != std::string::npos) {
+                            patPmt.reserve(kTsPkt * 2);
+                            patPmt.insert(patPmt.end(), snapshot + patPos, snapshot + patPos + kTsPkt);
+                            patPmt.insert(patPmt.end(), snapshot + pmtPos, snapshot + pmtPos + kTsPkt);
+                        }
+                        break;
+                    }
+                    i += kTsPkt;
+                }
+            }
+        }
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(SECURITY_ATTRIBUTES);
         sa.bInheritHandle = TRUE;
 
         HANDLE hStdinRead = INVALID_HANDLE_VALUE;
         HANDLE hStdinWrite = INVALID_HANDLE_VALUE;
-        if (!CreatePipe(&hStdinRead, &hStdinWrite, &sa, 512 * 1024)) return;
+        auto writeFallbackTs = [&]() {
+            auto fallbackPath = finalPath;
+            fallbackPath.replace_extension(".ts");
+            std::ofstream outTs(fallbackPath, std::ios::binary | std::ios::trunc);
+            if (outTs.is_open()) {
+                if (!patPmt.empty()) outTs.write(reinterpret_cast<const char*>(patPmt.data()), static_cast<std::streamsize>(patPmt.size()));
+                size_t off = (startOffset < dataSize) ? startOffset : 0;
+                outTs.write(reinterpret_cast<const char*>(data.get() + off), static_cast<std::streamsize>(dataSize - off));
+                outTs.close();
+                Loader::get()->queueInMainThread([fallbackPath]() {
+                    Notification::create(Localization::tr("replay_saved") + fallbackPath.filename().string(), NotificationIcon::Success)->show();
+                    enforceClipsFolderLimitAsync(fallbackPath.parent_path());
+                });
+            }
+        };
+        if (!CreatePipe(&hStdinRead, &hStdinWrite, &sa, 512 * 1024)) {
+            writeFallbackTs();
+            return;
+        }
         SetHandleInformation(hStdinWrite, HANDLE_FLAG_INHERIT, 0);
 
         HANDLE hNul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1040,11 +1193,11 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
             DWORD written = 0;
             WriteFile(hStdinWrite, patPmt.data(), static_cast<DWORD>(patPmt.size()), &written, nullptr);
         }
-        size_t offset = (startOffset < data.size()) ? startOffset : 0;
-        while (offset < data.size()) {
-            DWORD toWrite = static_cast<DWORD>(std::min<size_t>(65536, data.size() - offset));
+        size_t offset = (startOffset < dataSize) ? startOffset : 0;
+        while (offset < dataSize) {
+            DWORD toWrite = static_cast<DWORD>(std::min<size_t>(65536, dataSize - offset));
             DWORD written = 0;
-            if (!WriteFile(hStdinWrite, data.data() + offset, toWrite, &written, nullptr) || written == 0) {
+            if (!WriteFile(hStdinWrite, data.get() + offset, toWrite, &written, nullptr) || written == 0) {
                 break;
             }
             offset += written;
@@ -1067,7 +1220,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag) {
             fallbackPath.replace_extension(".ts");
             std::ofstream outTs(fallbackPath, std::ios::binary | std::ios::trunc);
             if (outTs.is_open()) {
-                outTs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                outTs.write(reinterpret_cast<const char*>(data.get()), static_cast<std::streamsize>(dataSize));
                 outTs.close();
                 Loader::get()->queueInMainThread([fallbackPath]() {
                     Notification::create(Localization::tr("replay_saved") + fallbackPath.filename().string(), NotificationIcon::Success)->show();
@@ -1179,58 +1332,41 @@ void RecorderManager::pushDirectPboFrame(int pboIndex, const void* mappedPtr, si
 }
 
 void RecorderManager::pushGameAudio(const float* pcmData, size_t sampleCount) {
-    if (!m_active.load() || m_minimizedPaused.load() || sampleCount == 0) return;
-    std::vector<float> buf;
-    {
-        std::lock_guard plock(m_audioPoolMutex);
-        if (!m_audioPool.empty()) {
-            buf = std::move(m_audioPool.back());
-            m_audioPool.pop_back();
-        }
+    if (!m_active.load(std::memory_order_relaxed) || m_minimizedPaused.load(std::memory_order_relaxed) || sampleCount == 0) return;
+    // Start Gate: drop audio until the very first video frame enters FFmpeg so audio/mic never get a head-start delay
+    if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) return;
+    if (!m_gameAudioRing.push(pcmData, sampleCount)) {
+        m_audioDrops.fetch_add(1, std::memory_order_relaxed);
+    } else if (m_hGameAudioEvent) {
+        SetEvent(m_hGameAudioEvent);
     }
-    buf.assign(pcmData, pcmData + sampleCount);
-
-    std::lock_guard lock(m_gameAudioMutex);
-    if (m_gameAudioQueue.size() >= 16) {
-        auto dropped = std::move(m_gameAudioQueue.front());
-        m_gameAudioQueue.pop_front();
-        std::lock_guard plock(m_audioPoolMutex);
-        if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(dropped));
-    }
-    m_gameAudioQueue.push_back(std::move(buf));
-    m_gameAudioCv.notify_one();
 }
 
 void RecorderManager::pushMicAudio(const float* pcmData, size_t sampleCount) {
-    if (!m_active.load() || m_minimizedPaused.load() || sampleCount == 0) return;
-    std::vector<float> buf;
-    {
-        std::lock_guard plock(m_audioPoolMutex);
-        if (!m_audioPool.empty()) {
-            buf = std::move(m_audioPool.back());
-            m_audioPool.pop_back();
-        }
+    if (!m_active.load(std::memory_order_relaxed) || m_minimizedPaused.load(std::memory_order_relaxed) || sampleCount == 0) return;
+    // Start Gate: drop mic audio until the very first video frame enters FFmpeg so clicks stay synced in DaVinci Resolve
+    if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) return;
+    while (m_micPushSpin.test_and_set(std::memory_order_acquire)) {}
+    bool ok = m_micAudioRing.push(pcmData, sampleCount);
+    m_micPushSpin.clear(std::memory_order_release);
+    if (!ok) {
+        m_audioDrops.fetch_add(1, std::memory_order_relaxed);
+    } else if (m_hMicAudioEvent) {
+        SetEvent(m_hMicAudioEvent);
     }
-    buf.assign(pcmData, pcmData + sampleCount);
-
-    std::lock_guard lock(m_micAudioMutex);
-    if (m_micAudioQueue.size() >= 16) {
-        auto dropped = std::move(m_micAudioQueue.front());
-        m_micAudioQueue.pop_front();
-        std::lock_guard plock(m_audioPoolMutex);
-        if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(dropped));
-    }
-    m_micAudioQueue.push_back(std::move(buf));
-    m_micAudioCv.notify_one();
 }
 
-void RecorderManager::videoWriterLoop() {
+void RecorderManager::videoWriterLoop(uint64_t sessionToken) {
     if (m_hPipeVideo == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeVideo, nullptr);
 
     const double frameIntervalSec = 1.0 / static_cast<double>(std::max(1, m_fps));
     const auto waitTimeout = std::chrono::milliseconds(std::max(4, static_cast<int>(frameIntervalSec * 1000.0)));
     std::vector<uint8_t> lastSentFrame;
+    size_t expectedFrameBytes = m_nv12Pipeline.load()
+        ? (static_cast<size_t>(m_outWidth) * m_outHeight * 3 / 2)
+        : (static_cast<size_t>(m_srcWidth) * m_srcHeight * 4);
+    lastSentFrame.reserve(expectedFrameBytes);
     bool hasFirstFrame = false;
     std::chrono::steady_clock::time_point timelineOrigin{};
     uint64_t framesWritten = 0;
@@ -1281,15 +1417,35 @@ void RecorderManager::videoWriterLoop() {
             }
             if (!ok) {
                 if (!m_stopThreads.load() && m_active.load() && !m_ffmpegFailed.exchange(true)) {
-                    Loader::get()->queueInMainThread([this]() {
+                    bool tryCpuFallback = (m_resolvedEncoder != "libx264") && (framesWritten < 30);
+                    Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
+                        if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
                         bool wasRep = m_isReplayBuffer.load();
-                        stopSession(!wasRep, "Interrupted");
-                        Notification::create(
-                            Localization::isSpanish()
-                                ? "FFmpeg se detuvo inesperadamente! Revisar ffmpeg_last.log"
-                                : "FFmpeg stopped unexpectedly! Check ffmpeg_last.log",
-                            NotificationIcon::Error
-                        )->show();
+                        std::string sessName = m_currentSessionName;
+                        int w = m_srcWidth, h = m_srcHeight;
+                        if (tryCpuFallback && Mod::get()->getSettingValue<std::string>("video-encoder") == "Auto (GPU)") {
+                            {
+                                std::lock_guard lock(m_probeMutex);
+                                m_probedAutoEncoder = "libx264";
+                            }
+                            stopSession(!wasRep, "Interrupted");
+                            VideoCapture::get().reset();
+                            startSession(sessName, w, h);
+                            Notification::create(
+                                Localization::isSpanish()
+                                    ? "Encoder GPU fallo: cambiando automaticamente a CPU (libx264)"
+                                    : "GPU encoder failed: automatically switched to CPU (libx264)",
+                                NotificationIcon::Warning
+                            )->show();
+                        } else {
+                            stopSession(!wasRep, "Interrupted");
+                            Notification::create(
+                                Localization::isSpanish()
+                                    ? "FFmpeg se detuvo inesperadamente! Revisar ffmpeg_last.log"
+                                    : "FFmpeg stopped unexpectedly! Check ffmpeg_last.log",
+                                NotificationIcon::Error
+                            )->show();
+                        }
                     });
                 }
                 break;
@@ -1325,48 +1481,34 @@ void RecorderManager::videoWriterLoop() {
 void RecorderManager::gameAudioWriterLoop() {
     if (m_hPipeGameAudio == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeGameAudio, nullptr);
+    float ioBuf[4096];
     while (true) {
-        std::vector<float> chunk;
-        {
-            std::unique_lock lock(m_gameAudioMutex);
-            m_gameAudioCv.wait(lock, [&]() { return m_stopThreads.load() || !m_gameAudioQueue.empty(); });
-            if (m_stopThreads.load() && m_gameAudioQueue.empty()) break;
-            chunk = std::move(m_gameAudioQueue.front());
-            m_gameAudioQueue.pop_front();
-        }
-        if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) {
-            std::lock_guard plock(m_audioPoolMutex);
-            if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk));
+        size_t n = m_gameAudioRing.pop(ioBuf, 4096);
+        if (n == 0) {
+            if (m_stopThreads.load(std::memory_order_acquire)) break;
+            if (m_hGameAudioEvent) WaitForSingleObject(m_hGameAudioEvent, 10);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
         DWORD written = 0;
-        bool ok = WriteFile(m_hPipeGameAudio, chunk.data(), static_cast<DWORD>(chunk.size() * sizeof(float)), &written, nullptr) != 0;
-        { std::lock_guard plock(m_audioPoolMutex); if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk)); }
-        if (!ok) break;
+        if (!WriteFile(m_hPipeGameAudio, ioBuf, static_cast<DWORD>(n * sizeof(float)), &written, nullptr)) break;
     }
 }
 
 void RecorderManager::micAudioWriterLoop() {
     if (m_hPipeMicAudio == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeMicAudio, nullptr);
+    float ioBuf[4096];
     while (true) {
-        std::vector<float> chunk;
-        {
-            std::unique_lock lock(m_micAudioMutex);
-            m_micAudioCv.wait(lock, [&]() { return m_stopThreads.load() || !m_micAudioQueue.empty(); });
-            if (m_stopThreads.load() && m_micAudioQueue.empty()) break;
-            chunk = std::move(m_micAudioQueue.front());
-            m_micAudioQueue.pop_front();
-        }
-        if (!m_firstVideoFrameSent.load(std::memory_order_acquire)) {
-            std::lock_guard plock(m_audioPoolMutex);
-            if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk));
+        size_t n = m_micAudioRing.pop(ioBuf, 4096);
+        if (n == 0) {
+            if (m_stopThreads.load(std::memory_order_acquire)) break;
+            if (m_hMicAudioEvent) WaitForSingleObject(m_hMicAudioEvent, 10);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
         DWORD written = 0;
-        bool ok = WriteFile(m_hPipeMicAudio, chunk.data(), static_cast<DWORD>(chunk.size() * sizeof(float)), &written, nullptr) != 0;
-        { std::lock_guard plock(m_audioPoolMutex); if (m_audioPool.size() < 16) m_audioPool.push_back(std::move(chunk)); }
-        if (!ok) break;
+        if (!WriteFile(m_hPipeMicAudio, ioBuf, static_cast<DWORD>(n * sizeof(float)), &written, nullptr)) break;
     }
 }
 
@@ -1421,26 +1563,71 @@ void RecorderManager::recoverOrphanedRecordings() {
     }
 }
 
-void RecorderManager::ffmpegWatchdogLoop() {
+void RecorderManager::ffmpegWatchdogLoop(uint64_t sessionToken) {
+    int diskCheckTicks = 0;
     while (!m_stopThreads.load(std::memory_order_relaxed)) {
         HANDLE hProc = m_ffmpegProc.hProcess;
         if (!hProc) break;
         DWORD res = WaitForSingleObject(hProc, 250);
+        if (res == WAIT_TIMEOUT && !m_isReplayBuffer.load(std::memory_order_relaxed)) {
+            if (++diskCheckTicks >= 40) { // Every ~10 seconds
+                diskCheckTicks = 0;
+                std::error_code spEc;
+                auto dir = m_tempFile.parent_path();
+                if (!dir.empty()) {
+                    auto sp = std::filesystem::space(dir, spEc);
+                    if (!spEc && sp.available < (300ULL * 1024 * 1024)) {
+                        if (!m_ffmpegFailed.exchange(true)) {
+                            Loader::get()->queueInMainThread([this, sessionToken]() {
+                                if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
+                                stopSession(true, "DiskFull");
+                                Notification::create(
+                                    Localization::isSpanish()
+                                        ? "Disco casi lleno (<300 MB)! Grabacion guardada intacta para evitar perdida."
+                                        : "Disk almost full (<300 MB)! Recording saved safely to prevent data loss.",
+                                    NotificationIcon::Warning
+                                )->show();
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if (res == WAIT_OBJECT_0) {
             if (!m_stopThreads.load(std::memory_order_relaxed) && m_active.load(std::memory_order_relaxed) && !m_ffmpegFailed.exchange(true)) {
-                // Cancel blocked ConnectNamedPipe / WriteFile calls immediately
                 if (m_hPipeVideo != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeVideo, nullptr);
                 if (m_hPipeGameAudio != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeGameAudio, nullptr);
                 if (m_hPipeMicAudio != INVALID_HANDLE_VALUE) CancelIoEx(m_hPipeMicAudio, nullptr);
-                Loader::get()->queueInMainThread([this]() {
+                bool tryCpuFallback = (m_resolvedEncoder != "libx264") && !m_firstVideoFrameSent.load(std::memory_order_acquire);
+                Loader::get()->queueInMainThread([this, sessionToken, tryCpuFallback]() {
+                    if (m_sessionToken.load(std::memory_order_acquire) != sessionToken) return;
                     bool wasRep = m_isReplayBuffer.load();
-                    stopSession(!wasRep, "Interrupted");
-                    Notification::create(
-                        Localization::isSpanish()
-                            ? "FFmpeg se cerro inesperadamente! Revisar ffmpeg_last.log"
-                            : "FFmpeg exited unexpectedly! Check ffmpeg_last.log",
-                        NotificationIcon::Error
-                    )->show();
+                    std::string sessName = m_currentSessionName;
+                    int w = m_srcWidth, h = m_srcHeight;
+                    if (tryCpuFallback && Mod::get()->getSettingValue<std::string>("video-encoder") == "Auto (GPU)") {
+                        {
+                            std::lock_guard lock(m_probeMutex);
+                            m_probedAutoEncoder = "libx264";
+                        }
+                        stopSession(!wasRep, "Interrupted");
+                        VideoCapture::get().reset();
+                        startSession(sessName, w, h);
+                        Notification::create(
+                            Localization::isSpanish()
+                                ? "Encoder GPU fallo al iniciar: usando CPU (libx264)"
+                                : "GPU encoder failed at startup: switched to CPU (libx264)",
+                            NotificationIcon::Warning
+                        )->show();
+                    } else {
+                        stopSession(!wasRep, "Interrupted");
+                        Notification::create(
+                            Localization::isSpanish()
+                                ? "FFmpeg se cerro inesperadamente! Revisar ffmpeg_last.log"
+                                : "FFmpeg exited unexpectedly! Check ffmpeg_last.log",
+                            NotificationIcon::Error
+                        )->show();
+                    }
                 });
             }
             break;

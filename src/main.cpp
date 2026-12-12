@@ -47,10 +47,13 @@ class $modify(ShadowDirector, CCDirector) {
                 if (rec.isReplayBufferMode()) {
                     rec.saveReplayBuffer("Replay");
                 } else {
-                    rec.stopSession(true, "Clip");
-                    auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
-                    VideoCapture::get().reset();
-                    rec.startSession("GD_Capture", static_cast<int>(sz.width), static_cast<int>(sz.height));
+                    rec.addChapterMarker("Manual Highlight");
+                    Notification::create(
+                        Localization::isSpanish()
+                            ? "Marcador guardado (F10 para detener grabacion)"
+                            : "Chapter marker added (F10 to stop recording)",
+                        NotificationIcon::Info
+                    )->show();
                 }
             }
         }
@@ -93,6 +96,34 @@ class $modify(ShadowMenuLayer, MenuLayer) {
         if (!s_checkedRecovery) {
             s_checkedRecovery = true;
             RecorderManager::get().recoverOrphanedRecordings();
+            RecorderManager::get().probeHardwareEncoderAsync();
+
+            geode::listenForSettingChanges<bool>("enabled", [](bool isEnabled) {
+                if (!isEnabled) {
+                    if (RecorderManager::get().isActive()) {
+                        RecorderManager::get().stopSession(false);
+                    }
+                    AudioCapture::get().shutdown();
+                }
+            });
+
+            auto mod = Mod::get();
+            if (mod->getSettingValue<bool>("enabled") && !RecorderManager::get().isActive()) {
+                bool autoReplay = mod->getSettingValue<bool>("auto-replay-on-launch");
+                bool alwaysInGD = (mod->getSettingValue<std::string>("record-scope") == "Always in GD");
+                if (autoReplay || alwaysInGD) {
+                    if (autoReplay && !mod->getSettingValue<bool>("replay-buffer-mode")) {
+                        mod->setSettingValue<bool>("replay-buffer-mode", true);
+                    }
+                    auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
+                    VideoCapture::get().reset();
+                    RecorderManager::get().startSession(
+                        alwaysInGD ? "GD_Always" : "GD_Replay",
+                        static_cast<int>(sz.width),
+                        static_cast<int>(sz.height)
+                    );
+                }
+            }
         }
 
         if (auto bottomMenu = this->getChildByID("bottom-menu")) {
@@ -174,6 +205,12 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         } else if (m_fields->m_startedByLevelEntry) {
             RecorderManager::get().stopSession(true, tag);
             m_fields->m_startedByLevelEntry = false;
+            Notification::create(
+                Localization::isSpanish()
+                    ? "Grabacion finalizada tras completar el nivel (reentra o pulsa F10 para grabar de nuevo)"
+                    : "Recording stopped after level completion (re-enter or press F10 to record again)",
+                NotificationIcon::Info
+            )->show();
         }
     }
 
@@ -185,10 +222,6 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         if (!PlayLayer::init(level, dontCreateObjects) || !level) return false;
         log::info("ShadowRec: PlayLayer::init reached");
         SettingsCache::get().initListeners();
-        AudioCapture::get().init();
-        if (Mod::get()->getSettingValue<bool>("record-mic")) {
-            AudioCapture::get().ensureMicrophoneReady();
-        }
         m_fields->m_bestBeforeAttempt = level->m_normalPercent;
         m_fields->m_attemptStartPct = this->getCurrentPercentInt();
 
@@ -206,31 +239,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
             }
         }
 
-        if (Mod::get()->getSettingValue<bool>("show-indicator") && RecorderManager::get().isActive()) {
-            bool isRep = RecorderManager::get().isReplayBufferMode();
-            auto winSize = CCDirector::sharedDirector()->getWinSize();
-            auto holder = CCNode::create();
-            holder->setID("rec-indicator"_spr);
-            holder->setPosition({ 10.f, winSize.height - 12.f });
 
-            auto dot = CCLayerColor::create(isRep ? ccColor4B{ 80, 210, 255, 220 } : ccColor4B{ 255, 55, 55, 220 }, 6.f, 6.f);
-            dot->setPosition({ 0.f, -3.f });
-            dot->runAction(CCRepeatForever::create(CCSequence::create(
-                CCFadeTo::create(0.6f, 90),
-                CCFadeTo::create(0.6f, 230),
-                nullptr
-            )));
-            holder->addChild(dot);
-
-            auto badge = CCLabelBMFont::create(isRep ? "REPLAY" : "REC", "bigFont.fnt");
-            badge->setScale(0.32f);
-            badge->setColor(isRep ? ccColor3B{ 130, 225, 255 } : ccColor3B{ 255, 80, 80 });
-            badge->setOpacity(210);
-            badge->setAnchorPoint({ 0.f, 0.5f });
-            badge->setPosition({ 10.f, 0.f });
-            holder->addChild(badge);
-            this->addChild(holder, 999);
-        }
         return true;
     }
 
@@ -345,10 +354,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         PlayLayer::onQuit();
     }
 
-    void onExit() {
-        flushPendingCompleteSave();
-        PlayLayer::onExit();
-    }
+
 };
 
 class $modify(ShadowPauseLayer, PauseLayer) {

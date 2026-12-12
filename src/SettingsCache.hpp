@@ -37,6 +37,7 @@ public:
         micVolume.store(static_cast<float>(m->getSettingValue<double>("mic-volume")), std::memory_order_relaxed);
         micNoiseGate.store(static_cast<float>(m->getSettingValue<double>("mic-noise-gate")), std::memory_order_relaxed);
         replaySeconds.store(static_cast<int>(m->getSettingValue<int64_t>("replay-seconds")), std::memory_order_relaxed);
+        micSyncOffsetMs.store(static_cast<int>(m->getSettingValue<int64_t>("mic-sync-offset-ms")), std::memory_order_relaxed);
 
         m_saveKbPacked.store(packKeybind(KeybindUtils::parseCombo(m->getSettingValue<std::string>("save-hotkey-combo"))), std::memory_order_relaxed);
         m_toggleKbPacked.store(packKeybind(KeybindUtils::parseCombo(m->getSettingValue<std::string>("toggle-rec-hotkey-combo"))), std::memory_order_relaxed);
@@ -53,6 +54,7 @@ public:
         geode::listenForSettingChanges<double>("mic-volume", [this](double v) { micVolume.store(static_cast<float>(v), std::memory_order_relaxed); });
         geode::listenForSettingChanges<double>("mic-noise-gate", [this](double v) { micNoiseGate.store(static_cast<float>(v), std::memory_order_relaxed); });
         geode::listenForSettingChanges<int64_t>("replay-seconds", [this](int64_t v) { replaySeconds.store(static_cast<int>(v), std::memory_order_relaxed); });
+        geode::listenForSettingChanges<int64_t>("mic-sync-offset-ms", [this](int64_t v) { micSyncOffsetMs.store(static_cast<int>(v), std::memory_order_relaxed); });
 
         geode::listenForSettingChanges<std::string>("save-hotkey-combo", [this](std::string v) {
             m_saveKbPacked.store(packKeybind(KeybindUtils::parseCombo(v)), std::memory_order_relaxed);
@@ -77,6 +79,7 @@ public:
     std::atomic<float> micVolume{1.0f};
     std::atomic<float> micNoiseGate{0.01f};
     std::atomic<int> replaySeconds{45};
+    std::atomic<int> micSyncOffsetMs{0};
     std::atomic<bool> isBindingHotkey{false};
 
 private:

@@ -29,6 +29,71 @@ struct SessionChapter {
     std::string title;
 };
 
+// Lock-free SPSC power-of-two float ring buffer (zero mutexes, zero heap allocations on real-time audio threads)
+class AudioRingBuffer {
+public:
+    static constexpr size_t kCapacity = 131072; // 128K floats = 512 KB (~1.36s of 48kHz stereo)
+    static constexpr size_t kMask = kCapacity - 1;
+
+    void allocate() {
+        if (m_buf.size() != kCapacity) {
+            m_buf.assign(kCapacity, 0.0f);
+        }
+        reset();
+    }
+
+    void release() {
+        reset();
+        m_buf.clear();
+        m_buf.shrink_to_fit();
+    }
+
+    void reset() {
+        m_readIdx.store(0, std::memory_order_relaxed);
+        m_writeIdx.store(0, std::memory_order_relaxed);
+    }
+
+    bool push(const float* data, size_t count) {
+        if (m_buf.empty() || count == 0 || count >= kCapacity) return false;
+        size_t w = m_writeIdx.load(std::memory_order_relaxed);
+        size_t r = m_readIdx.load(std::memory_order_acquire);
+        size_t used = w - r;
+        if (used + count > kCapacity) return false;
+
+        size_t wOff = w & kMask;
+        size_t first = std::min(count, kCapacity - wOff);
+        std::memcpy(m_buf.data() + wOff, data, first * sizeof(float));
+        if (count > first) {
+            std::memcpy(m_buf.data(), data + first, (count - first) * sizeof(float));
+        }
+        m_writeIdx.store(w + count, std::memory_order_release);
+        return true;
+    }
+
+    size_t pop(float* out, size_t maxCount) {
+        if (m_buf.empty() || maxCount == 0) return 0;
+        size_t r = m_readIdx.load(std::memory_order_relaxed);
+        size_t w = m_writeIdx.load(std::memory_order_acquire);
+        size_t avail = w - r;
+        if (avail == 0) return 0;
+
+        size_t toRead = std::min(avail, maxCount);
+        size_t rOff = r & kMask;
+        size_t first = std::min(toRead, kCapacity - rOff);
+        std::memcpy(out, m_buf.data() + rOff, first * sizeof(float));
+        if (toRead > first) {
+            std::memcpy(out + first, m_buf.data(), (toRead - first) * sizeof(float));
+        }
+        m_readIdx.store(r + toRead, std::memory_order_release);
+        return toRead;
+    }
+
+private:
+    std::vector<float> m_buf;
+    alignas(64) std::atomic<size_t> m_writeIdx{0};
+    alignas(64) std::atomic<size_t> m_readIdx{0};
+};
+
 class RecorderManager {
 public:
     static RecorderManager& get();
@@ -53,8 +118,11 @@ public:
     void handleWindowResize(int newW, int newH);
     size_t getCurrentRamUsageMB() const;
     double getBufferedSeconds() const;
+    bool hasFirstVideoFrameSent() const { return m_firstVideoFrameSent.load(std::memory_order_acquire); }
+    void recordAudioDrop() { m_audioDrops.fetch_add(1, std::memory_order_relaxed); }
+    uint64_t getAudioDrops() const { return m_audioDrops.load(std::memory_order_relaxed); }
     uint64_t getDroppedOrPaddedFrames() const {
-        return m_droppedFrames.load(std::memory_order_relaxed) + m_paddedFrames.load(std::memory_order_relaxed);
+        return m_droppedFrames.load(std::memory_order_relaxed) + m_paddedFrames.load(std::memory_order_relaxed) + m_audioDrops.load(std::memory_order_relaxed);
     }
     std::string getActiveEncoderTag() const;
     void probeHardwareEncoderAsync();
@@ -80,11 +148,11 @@ private:
     bool launchFFmpegAndPipes(std::filesystem::path const& outFile, bool replayToStdout, std::string const& encoderOverride = "");
     std::string buildFFmpegCommand(std::filesystem::path const& outFile, const char* pipeVid, const char* pipeGame, const char* pipeMic, bool replayToStdout, std::string const& resolvedEncoder);
 
-    void videoWriterLoop();
+    void videoWriterLoop(uint64_t sessionToken);
     void gameAudioWriterLoop();
     void micAudioWriterLoop();
     void replayStdoutReaderLoop();
-    void ffmpegWatchdogLoop();
+    void ffmpegWatchdogLoop(uint64_t sessionToken);
     void cleanupHandles();
     void trimReplayBuffer();
 
@@ -96,6 +164,8 @@ private:
     std::atomic<bool> m_firstVideoFrameSent{false};
     std::atomic<uint64_t> m_droppedFrames{0};
     std::atomic<uint64_t> m_paddedFrames{0};
+    std::atomic<uint64_t> m_audioDrops{0};
+    std::atomic<uint64_t> m_sessionToken{0};
 
     int m_srcWidth = 0;
     int m_srcHeight = 0;
@@ -119,6 +189,7 @@ private:
     HANDLE m_hPipeMicAudio = INVALID_HANDLE_VALUE;
     HANDLE m_hStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION m_ffmpegProc{};
+    HANDLE m_hJobObject = nullptr;
 
     std::thread m_videoThread;
     std::thread m_gameAudioThread;
@@ -128,20 +199,15 @@ private:
 
     std::mutex m_poolMutex;
     std::vector<std::vector<uint8_t>> m_framePool;
-    std::mutex m_audioPoolMutex;
-    std::vector<std::vector<float>> m_audioPool;
-
     std::mutex m_videoMutex;
     std::condition_variable m_videoCv;
     std::deque<VideoFrameJob> m_videoQueue;
 
-    std::mutex m_gameAudioMutex;
-    std::condition_variable m_gameAudioCv;
-    std::deque<std::vector<float>> m_gameAudioQueue;
-
-    std::mutex m_micAudioMutex;
-    std::condition_variable m_micAudioCv;
-    std::deque<std::vector<float>> m_micAudioQueue;
+    AudioRingBuffer m_gameAudioRing;
+    AudioRingBuffer m_micAudioRing;
+    std::atomic_flag m_micPushSpin = ATOMIC_FLAG_INIT;
+    HANDLE m_hGameAudioEvent = nullptr;
+    HANDLE m_hMicAudioEvent = nullptr;
 
     mutable std::mutex m_replayMutex;
     std::vector<uint8_t> m_ringBuf;

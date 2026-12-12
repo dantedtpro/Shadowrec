@@ -5,7 +5,7 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.0.4",
+	"version": "v1.0.8",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
@@ -35,13 +35,13 @@
 		"replay-buffer-mode": {
 			"type": "bool",
 			"name": "Replay Buffer Mode (smooth RAM)",
-			"description": "Keeps the last X seconds compressed in RAM (~40 MB) with zero disk writes until you save a clip.\nRecommended: ON.",
+			"description": "Keeps the last X seconds compressed in RAM (~55 MB at 45s / 16 Mbps CQP) with zero disk writes until you save.\nRecommended: ON.",
 			"default": true
 		},
 		"replay-seconds": {
 			"type": "int",
 			"name": "Replay Duration (Seconds)",
-			"description": "Seconds kept in RAM. Approx RAM at 16 Mbps CQP: 30s ~39MB, 45s ~58MB, 60s ~78MB, 120s ~156MB.\nRecommended: 45 seconds.",
+			"description": "Seconds kept in RAM. Approx RAM at 16 Mbps CQP: 30s ~38 MB, 45s ~56 MB, 60s ~75 MB.\nRecommended: 45 seconds.",
 			"default": 45,
 			"min": 10,
 			"max": 300
@@ -170,7 +170,7 @@
 		"container-format": {
 			"type": "string",
 			"name": "Container Format",
-			"description": "mp4 works everywhere (Discord, YouTube, editors). mkv is crash-safe.\nRecommended: mp4.",
+			"description": "mp4 uses crash-safe fragmented MP4 in Direct Mode. mkv is universally crash-safe and best for RAW/Demonlist.\nRecommended: mp4 (or mkv for RAW).",
 			"default": "mp4",
 			"one-of": [
 				"mp4",
@@ -216,6 +216,20 @@
 			"default": 0.01,
 			"min": 0.0,
 			"max": 0.2
+		},
+		"mic-sync-offset-ms": {
+			"name": "Mic Sync Offset (ms)",
+			"description": "Adjusts microphone timing relative to gameplay (-500 to +500 ms). Use negative values (e.g. -60) if clicks arrive late in editors like DaVinci Resolve.\nRecommended: 0 (or -40 to -100 if USB mic lags).",
+			"type": "int",
+			"default": 0,
+			"min": -500,
+			"max": 500,
+			"control": {
+				"slider": true,
+				"input": true,
+				"arrows": true,
+				"slider-step": 10
+			}
 		},
 		"mic-device-index": {
 			"type": "int",
@@ -285,23 +299,21 @@
 			"min": 2,
 			"max": 80
 		},
-		"gpu-nv12-shader": {
-			"type": "bool",
-			"name": "GPU NV12 Shader (50% Less Bandwidth)",
-			"description": "Experimental (reserved for future OpenGL 3.3+ NV12 shader path; currently uses native 32-bit BGRA DMA).",
-			"default": false
-		},
 		"pause-when-minimized": {
 			"type": "bool",
 			"name": "Pause When GD is Minimized",
 			"description": "Pauses both video and audio capture when GD is minimized.\nRecommended: ON.",
 			"default": true
 		},
-		"show-indicator": {
-			"type": "bool",
-			"name": "Show REC / REPLAY Badge",
-			"description": "Shows a small REC / REPLAY dot in the top-left corner while recording.\nRecommended: OFF (clean screen).",
-			"default": false
+		"ffmpeg-priority": {
+			"name": "FFmpeg Process Priority",
+			"description": "Below Normal prioritizes Geometry Dash FPS. Normal prevents encoder starvation during heavy 1080p60 RAW recordings.\nRecommended: Below Normal (Normal for RAW).",
+			"type": "string",
+			"default": "Below Normal",
+			"one-of": [
+				"Below Normal",
+				"Normal"
+			]
 		}
 	},
 	"resources": {
