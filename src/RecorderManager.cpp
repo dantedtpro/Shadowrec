@@ -1,4 +1,5 @@
 #include "RecorderManager.hpp"
+#include "AudioPacer.hpp"
 #include "AudioCapture.hpp"
 #include "VideoCapture.hpp"
 #include <ctime>
@@ -446,6 +447,10 @@ std::string RecorderManager::buildFFmpegCommand(
     std::string tracksMode = mod->getSettingValue<std::string>("audio-tracks");
     int gameSampleRate = AudioCapture::get().getGameSampleRate();
 
+    // Size of the frames sent to FFmpeg (already shrunk when the video card does the downscale)
+    int capW = m_gpuScale ? m_outWidth : m_srcWidth;
+    int capH = m_gpuScale ? m_outHeight : m_srcHeight;
+
     std::string vfFilter = "vflip";
     if (resolution == "1920x1080") vfFilter += ",scale=1920:1080:flags=bilinear:out_color_matrix=bt709:out_range=tv";
     else if (resolution == "1280x720") vfFilter += ",scale=1280:720:flags=bilinear:out_color_matrix=bt709:out_range=tv";
@@ -498,6 +503,20 @@ std::string RecorderManager::buildFFmpegCommand(
     } else if (micOffsetMs > 0) {
         // Positive offset: delay mic slightly if clicks arrive early
         micFilter = std::format("adelay={}|{},aresample=async=1:first_pts=0", micOffsetMs, micOffsetMs);
+    }
+
+    // Skip the CPU BGRA->YUV conversion: only the (free) vflip stays and the video card converts the color.
+    bool nvenc = vEncoder == "h264_nvenc" || vEncoder == "hevc_nvenc";
+    bool amf = vEncoder == "h264_amf" || vEncoder == "hevc_amf";
+    bool nativeSize = resolution != "1920x1080" && resolution != "1280x720" && resolution != "854x480";
+    m_usedFastColor = (nvenc || amf) && (nativeSize || m_gpuScale) && !m_nv12Pipeline.load() && !m_fastColorFailed.load() &&
+                      mod->getSettingValue<bool>("fast-color-path");
+    char const* colorSpace = "bt709";
+    if (m_usedFastColor) {
+        vfFilter = "vflip";
+        size_t at = vArgs.rfind("-pix_fmt ");
+        if (at != std::string::npos) vArgs = vArgs.substr(0, at) + "-pix_fmt bgra";
+        colorSpace = "smpte170m"; // the encoder converts RGB with the BT.601 matrix
     }
 
     // Optional per-application tracks: inputs 3.. (each has its own pipe). With none, the command is identical to before.
@@ -555,16 +574,17 @@ std::string RecorderManager::buildFFmpegCommand(
         "-f f32le -ar {} -ac 2 -i \"{}\" "
         "-f f32le -ar 48000 -ac 2 -i \"{}\" "
             "{}"
-        "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {} {} {}",
-        ffmpegPath.string(), m_srcWidth, m_srcHeight, m_fps, pipeVid,
-        gameSampleRate, pipeGame, pipeMic, extraInputArgs, vfFilter, vArgs, audioMapArgs, outputTarget
+        "-vf \"{}\" -color_primaries bt709 -color_trc bt709 -colorspace {} -color_range tv {} {} {}",
+        ffmpegPath.string(), capW, capH, m_fps, pipeVid,
+        gameSampleRate, pipeGame, pipeMic, extraInputArgs, vfFilter, colorSpace, vArgs, audioMapArgs, outputTarget
     );
 }
 
 bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile, bool replayToStdout, std::string const& encoderOverride) {
     // New session id: stale main-thread callbacks from a previous session compare against it and bail out.
     const uint64_t tok = m_sessionToken.fetch_add(1, std::memory_order_acq_rel) + 1;
-    DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2) : static_cast<DWORD>(m_srcWidth * m_srcHeight * 4);
+    DWORD frameBytes = m_nv12Pipeline.load() ? static_cast<DWORD>(m_outWidth * m_outHeight * 3 / 2)
+        : static_cast<DWORD>((m_gpuScale ? m_outWidth * m_outHeight : m_srcWidth * m_srcHeight) * 4);
     static std::atomic<uint64_t> s_pipeSessionId{0};
     uint64_t sid = ++s_pipeSessionId;
     DWORD pid = GetCurrentProcessId();
@@ -731,7 +751,7 @@ bool RecorderManager::launchFFmpegAndPipes(std::filesystem::path const& outFile,
     for (int i = 0; i < kMaxExtraTracks; ++i) {
         if (!m_extraActive[i]) continue;
         m_extraTracks[i].setVolumeSource(&SettingsCache::get().extraVolume[i]);
-        if (!m_extraTracks[i].start(m_hPipeExtra[i], &m_firstVideoFrameSent)) {
+        if (!m_extraTracks[i].start(m_hPipeExtra[i], &m_firstVideoFrameSent, &m_minimizedPaused)) {
             // Close the pipe so FFmpeg sees EOF on this input instead of waiting for data forever
             CloseHandle(m_hPipeExtra[i]);
             m_hPipeExtra[i] = INVALID_HANDLE_VALUE;
@@ -782,6 +802,8 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
     // Auto-enable GPU NV12 pipeline if GL >= 3.0 + shader + FBO probe passes; safe BGRA fallback otherwise
     bool useNv12 = VideoCapture::get().ensureGpuNv12Ready();
     m_nv12Pipeline.store(useNv12);
+    m_gpuScale = !useNv12 && mod->getSettingValue<bool>("gpu-downscale") &&
+                 VideoCapture::get().canGpuScale(m_srcWidth, m_srcHeight, m_outWidth, m_outHeight);
 
     // Allocate fixed lock-free SPSC audio ring buffers (zero mutexes & zero mallocs during gameplay)
     m_gameAudioRing.allocate();
@@ -811,6 +833,7 @@ bool RecorderManager::startSession(std::string const& sessionName, int srcWidth,
             m_ringMeta.clear();
             m_ringReadPos = 0;
             m_ringWritePos = 0;
+            ++m_ringGen;
             if (m_ringBuf.empty()) {
                 // Pre-size ring buffer once based on replay duration & bitrate to avoid mid-game reallocations
                 int secs = std::clamp(static_cast<int>(mod->getSettingValue<int64_t>("replay-seconds")), 5, 300);
@@ -928,7 +951,21 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
     m_writerRunning.store(false, std::memory_order_release);
     joinThreadSafely(m_gameAudioThread, m_hPipeGameAudio, 300);
     joinThreadSafely(m_micAudioThread, m_hPipeMicAudio, 300);
-    for (int i = 0; i < kMaxExtraTracks; ++i) if (m_extraActive[i]) m_extraTracks[i].stop();
+    for (int i = 0; i < kMaxExtraTracks; ++i) {
+        if (!m_extraActive[i]) continue;
+        auto const& t = m_extraTracks[i];
+        geode::log::info("ShadowRec extra track {}: peak {:.4f}, error stage {}, code {:08X}",
+                         i + 1, t.sessionPeak(), t.errorStage(), t.errorCode());
+        if (t.sessionPeak() <= 0.0001f) {
+            Notification::create(
+                Localization::isSpanish()
+                    ? std::format("Pista extra {}: no se capturo sonido (etapa {}, {:08X})", i + 1, t.errorStage(), t.errorCode())
+                    : std::format("Extra track {}: no sound captured (stage {}, {:08X})", i + 1, t.errorStage(), t.errorCode()),
+                NotificationIcon::Warning
+            )->show();
+        }
+        m_extraTracks[i].stop();
+    }
 
     // Close input pipes first so FFmpeg receives EOF and closes stdout cleanly
     if (m_hPipeVideo != INVALID_HANDLE_VALUE) { CloseHandle(m_hPipeVideo); m_hPipeVideo = INVALID_HANDLE_VALUE; }
@@ -958,6 +995,7 @@ void RecorderManager::stopSession(bool keepRecording, std::string const& suffixT
         m_ringMeta.clear();
         m_ringReadPos = 0;
         m_ringWritePos = 0;
+        ++m_ringGen;
         m_ringBuf.clear();
         m_ringBuf.shrink_to_fit();
     }
@@ -1137,6 +1175,7 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
                 m_ringBuf.swap(grown);
                 m_ringReadPos = 0;
                 m_ringWritePos = used;
+                ++m_ringGen;
                 cap = newCap;
                 grew = true;
             } catch (std::bad_alloc const&) {
@@ -1167,36 +1206,67 @@ void RecorderManager::appendToRingBuffer(const uint8_t* data, size_t len) {
     m_ringWritePos += len;
 }
 
-bool RecorderManager::copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize) {
-    // Allocate OUTSIDE m_replayMutex so a page-fault storm never stalls FFmpeg's stdout reader
-    size_t estUsed = 0;
-    {
-        std::lock_guard lock(m_replayMutex);
-        estUsed = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
-    }
-    if (estUsed == 0) return false;
-    size_t allocCap = estUsed + (1024 * 1024);
-    try {
-        out = std::make_unique_for_overwrite<uint8_t[]>(allocCap);
-    } catch (std::bad_alloc const&) {
-        return false;
-    }
-    std::lock_guard lock(m_replayMutex);
-    size_t used = static_cast<size_t>(m_ringWritePos - m_ringReadPos);
-    size_t cap = m_ringBuf.size();
-    if (used == 0 || cap == 0) return false;
-    if (used > allocCap) {
-        try { out = std::make_unique_for_overwrite<uint8_t[]>(used); } catch (std::bad_alloc const&) { return false; }
-    }
-    outSize = used;
-    size_t rOff = static_cast<size_t>(m_ringReadPos % cap);
-    size_t firstPart = std::min(used, cap - rOff);
-    std::memcpy(out.get(), m_ringBuf.data() + rOff, firstPart);
-    if (used > firstPart) std::memcpy(out.get() + firstPart, m_ringBuf.data(), used - firstPart);
-    return true;
+// Copies the replay ring in 4 MB slices, releasing the mutex between them so FFmpeg's reader never waits
+// for the whole buffer. Data appended after the start is not included.
+std::chrono::steady_clock::time_point RecorderManager::attemptStart() const {
+    // Empty = whole buffer (option off)
+    return Mod::get()->getSettingValue<bool>("replay-attempt-only") ? m_attemptStart : std::chrono::steady_clock::time_point{};
 }
 
-bool RecorderManager::saveReplayBuffer(std::string const& customTag, bool snapshotInWorker) {
+bool RecorderManager::copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize, std::chrono::steady_clock::time_point since) {
+    constexpr size_t kSlice = 4 * 1024 * 1024;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        uint64_t first = 0, end = 0, gen = 0;
+        {
+            std::lock_guard lock(m_replayMutex);
+            first = m_ringReadPos;
+            end = m_ringWritePos;
+            gen = m_ringGen;
+            if (since != std::chrono::steady_clock::time_point{}) {
+                // Skip chunks older than the attempt, keeping 2 s of margin so a keyframe precedes its start
+                auto const cut = since - std::chrono::seconds(2);
+                for (auto const& chunk : m_ringMeta) {
+                    if (chunk.timestamp >= cut || first + chunk.length >= end) break;
+                    first += chunk.length;
+                }
+            }
+        }
+        if (end <= first) return false;
+        // Allocate outside the lock so a page-fault storm never stalls the reader
+        try {
+            out = std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(end - first));
+        } catch (std::bad_alloc const&) {
+            return false;
+        }
+
+        uint64_t const base = first; // out[0] corresponds to this position
+        uint64_t pos = first;
+        bool rebased = false;
+        while (pos < end) {
+            std::lock_guard lock(m_replayMutex);
+            size_t cap = m_ringBuf.size();
+            if (gen != m_ringGen || cap == 0) { rebased = true; break; }
+            if (m_ringReadPos > pos) { // evicted before we got there: drop everything older (packet aligned)
+                first = pos = m_ringReadPos;
+                if (pos >= end) return false;
+            }
+            size_t n = static_cast<size_t>(std::min<uint64_t>(kSlice, end - pos));
+            size_t rOff = static_cast<size_t>(pos % cap);
+            size_t part = std::min(n, cap - rOff);
+            uint8_t* dst = out.get() + static_cast<size_t>(pos - base);
+            std::memcpy(dst, m_ringBuf.data() + rOff, part);
+            if (n > part) std::memcpy(dst + part, m_ringBuf.data(), n - part);
+            pos += n;
+        }
+        if (rebased) continue;
+        outSize = static_cast<size_t>(end - first);
+        if (first != base) std::memmove(out.get(), out.get() + static_cast<size_t>(first - base), outSize);
+        return true;
+    }
+    return false;
+}
+
+bool RecorderManager::saveReplayBuffer(std::string const& customTag, bool snapshotInWorker, std::chrono::steady_clock::time_point since) {
     if (!m_isReplayBuffer.load()) return false;
     {
         std::lock_guard lock(m_replayMutex);
@@ -1208,7 +1278,7 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag, bool snapsh
     std::unique_ptr<uint8_t[]> snapBuf;
     size_t snapSize = 0;
     if (!snapshotInWorker) {
-        if (!copyRingSnapshot(snapBuf, snapSize) || !snapBuf || snapSize == 0) return false;
+        if (!copyRingSnapshot(snapBuf, snapSize, since) || !snapBuf || snapSize == 0) return false;
     } else {
         m_snapshotsInFlight.fetch_add(1, std::memory_order_acq_rel);
     }
@@ -1225,10 +1295,10 @@ bool RecorderManager::saveReplayBuffer(std::string const& customTag, bool snapsh
     );
 
     // Step 3: Run PAT/PMT + video IDR keyframe scan AND FFmpeg remux completely off the main thread (0 gameplay hitch!)
-    std::thread([this, snapshotInWorker, cmd = std::move(cmd), finalPath, data = std::move(snapBuf), dataSize = snapSize]() mutable {
+    std::thread([this, snapshotInWorker, since, cmd = std::move(cmd), finalPath, data = std::move(snapBuf), dataSize = snapSize]() mutable {
         if (snapshotInWorker) {
             size_t sz = 0;
-            bool got = copyRingSnapshot(data, sz);
+            bool got = copyRingSnapshot(data, sz, since);
             m_snapshotsInFlight.fetch_sub(1, std::memory_order_acq_rel);
             if (!got || !data || sz == 0) return;
             dataSize = sz;
@@ -1443,6 +1513,7 @@ void RecorderManager::trimReplayBuffer() {
     if (m_ringMeta.empty()) {
         m_ringReadPos = 0;
         m_ringWritePos = 0;
+        ++m_ringGen;
     }
 }
 
@@ -1526,20 +1597,29 @@ void RecorderManager::pushMicAudio(const float* pcmData, size_t sampleCount) {
 bool RecorderManager::retryWithoutExtras() {
     bool hadExtras = false;
     for (int i = 0; i < kMaxExtraTracks; ++i) hadExtras = hadExtras || m_extraActive[i];
-    if (!hadExtras) return false;
+    bool dropFastColor = m_usedFastColor; // try this first: it only changes speed, not what gets recorded
+    if (!hadExtras && !dropFastColor) return false;
 
     bool wasRep = m_isReplayBuffer.load();
     std::string sessName = m_currentSessionName;
     int w = m_srcWidth, h = m_srcHeight;
     auto saveDir = std::filesystem::path(Mod::get()->getSaveDir().string());
 
-    m_skipExtras.store(true);
+    if (dropFastColor) m_fastColorFailed.store(true);
+    else m_skipExtras.store(true);
     stopSession(!wasRep, "Interrupted");
     std::error_code ec;
     std::filesystem::copy_file(saveDir / "ffmpeg_last.log", saveDir / "ffmpeg_extras_error.log",
                                std::filesystem::copy_options::overwrite_existing, ec);
     VideoCapture::get().reset();
     startSession(sessName, w, h);
+    if (dropFastColor) {
+        Notification::create(
+            Localization::isSpanish() ? "Color directo en GPU fallo: grabando con el metodo normal"
+                                      : "Direct GPU color failed: recording with the normal method",
+            NotificationIcon::Warning)->show();
+        return true;
+    }
     Notification::create(
         Localization::isSpanish()
             ? "FFmpeg fallo con las pistas extra: grabando SIN ellas. Ver ffmpeg_extras_error.log"
@@ -1712,18 +1792,12 @@ void RecorderManager::gameAudioWriterLoop() {
 void RecorderManager::micAudioWriterLoop() {
     if (m_hPipeMicAudio == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_hPipeMicAudio, nullptr);
-    float ioBuf[4096];
-    while (true) {
-        size_t n = m_micAudioRing.pop(ioBuf, 4096);
-        if (n == 0) {
-            if (m_stopThreads.load(std::memory_order_acquire)) break;
-            if (m_hMicAudioEvent) WaitForSingleObject(m_hMicAudioEvent, 10);
-            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            continue;
-        }
-        DWORD written = 0;
-        if (!WriteFile(m_hPipeMicAudio, ioBuf, static_cast<DWORD>(n * sizeof(float)), &written, nullptr)) break;
-    }
+    runPacedAudioWriter(m_micAudioRing, m_firstVideoFrameSent, m_minimizedPaused, m_stopThreads, m_hMicAudioEvent,
+        []() { return 1.0f; }, // volume and gate are applied in the capture callback
+        [this](const float* p, size_t count) {
+            DWORD written = 0;
+            return WriteFile(m_hPipeMicAudio, p, static_cast<DWORD>(count * sizeof(float)), &written, nullptr) != 0;
+        });
 }
 
 void RecorderManager::cleanupHandles() {

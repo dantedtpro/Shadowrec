@@ -2,6 +2,7 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <tlhelp32.h>
+#include "AudioPacer.hpp"
 #include <commdlg.h>
 #include <propidl.h>
 #include <algorithm>
@@ -207,7 +208,7 @@ void ExtraAudioTrack::configure(std::string exeName, std::string title) {
     m_title = std::move(title);
 }
 
-bool ExtraAudioTrack::start(HANDLE pipe, std::atomic<bool> const* gate) {
+bool ExtraAudioTrack::start(HANDLE pipe, std::atomic<bool> const* gate, std::atomic<bool> const* paused) {
     stop();
     if (m_exe.empty() || pipe == INVALID_HANDLE_VALUE || !gate || !isSupported()) return false;
     m_pipe = pipe;
@@ -217,6 +218,8 @@ bool ExtraAudioTrack::start(HANDLE pipe, std::atomic<bool> const* gate) {
     m_drops.store(0);
     m_silence.store(0);
     m_attached.store(false);
+    m_paused = paused;
+    m_maxPeak.store(0.0f);
     m_stage.store(0);
     m_hr.store(0);
     m_stop.store(false);
@@ -367,6 +370,7 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
                 float pk = 0.0f;
                 for (size_t i = 0; i < floats; ++i) pk = std::max(pk, std::fabs(conv[i]));
                 runPeak = std::max(pk, runPeak * 0.92f);
+                if (pk > m_maxPeak.load(std::memory_order_relaxed)) m_maxPeak.store(pk, std::memory_order_relaxed);
                 m_peak.store(std::min(runPeak, 1.0f), std::memory_order_relaxed);
                 // Chunked push (ring rejects count >= capacity); never blocks, drops are counted
                 size_t off = 0;
@@ -394,56 +398,10 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
 void ExtraAudioTrack::writerLoop() {
     if (m_pipe == INVALID_HANDLE_VALUE) return;
     ConnectNamedPipe(m_pipe, nullptr);
-
-    constexpr size_t kRate = 48000;
-    constexpr size_t kAheadFloats = kRate * 2 / 10;   // never run more than 100 ms ahead of wall-clock
-    constexpr size_t kBehindFloats = kRate * 2 / 10;  // fill silence once 100 ms behind wall-clock
-    constexpr size_t kChunk = 4096;                   // even number: keeps L/R aligned
-    float buf[kChunk];
-
-    // Start gate: drop audio until the first video frame entered FFmpeg (same rule as game/mic tracks)
-    while (!m_stop.load() && !m_gate->load(std::memory_order_acquire)) {
-        m_ring.pop(buf, kChunk);
-        WaitForSingleObject(m_dataEvt, 5);
-    }
-    if (m_stop.load()) return;
-
-    const auto origin = std::chrono::steady_clock::now();
-    size_t written = 0; // floats written to the pipe
-    auto writeAll = [&](const float* p, size_t count) -> bool {
-        DWORD w = 0;
-        return WriteFile(m_pipe, p, static_cast<DWORD>(count * sizeof(float)), &w, nullptr) != 0;
-    };
-
-    while (true) {
-        bool stopping = m_stop.load();
-        double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - origin).count();
-        size_t expected = (static_cast<size_t>(el * kRate)) * 2;
-
-        size_t popped = 0;
-        if (written < expected + kAheadFloats) {
-            size_t lim = std::min(kChunk, expected + kAheadFloats - written) & ~size_t(1);
-            if (lim) popped = m_ring.pop(buf, lim);
-            if (popped) {
-                const float vol = m_volume ? std::clamp(m_volume->load(std::memory_order_relaxed), 0.0f, 5.0f) : 1.0f;
-                if (vol != 1.0f) for (size_t i = 0; i < popped; ++i) buf[i] *= vol;
-                if (!writeAll(buf, popped)) return;
-                written += popped;
-            }
-        }
-        if (stopping) {
-            if (popped == 0) return; // drained
-            continue;
-        }
-        // App closed / silent source / late data: keep the timeline continuous with zeros
-        if (popped == 0 && written + kBehindFloats < expected) {
-            size_t z = std::min(kChunk, expected - written) & ~size_t(1);
-            std::fill_n(buf, z, 0.0f);
-            if (!writeAll(buf, z)) return;
-            written += z;
-            m_silence.fetch_add(z, std::memory_order_relaxed);
-            continue;
-        }
-        if (popped == 0) WaitForSingleObject(m_dataEvt, 8);
-    }
+    runPacedAudioWriter(m_ring, *m_gate, *m_paused, m_stop, m_dataEvt,
+        [this]() { return m_volume ? std::clamp(m_volume->load(std::memory_order_relaxed), 0.0f, 5.0f) : 1.0f; },
+        [this](const float* p, size_t count) {
+            DWORD w = 0;
+            return WriteFile(m_pipe, p, static_cast<DWORD>(count * sizeof(float)), &w, nullptr) != 0;
+        });
 }

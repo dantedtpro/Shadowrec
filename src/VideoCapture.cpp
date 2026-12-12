@@ -148,6 +148,11 @@ static SR_PFNGLUNIFORM1IPROC pglUniform1i = nullptr;
 static SR_PFNGLUNIFORM2FPROC pglUniform2f = nullptr;
 static SR_PFNGLACTIVETEXTUREPROC pglActiveTexture = nullptr;
 
+using SR_PFNGLBLITFRAMEBUFFERPROC = void (APIENTRY*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+static SR_PFNGLBLITFRAMEBUFFERPROC pglBlitFramebuffer = nullptr;
+constexpr GLenum kSrReadFbo = 0x8CA8, kSrDrawFbo = 0x8CA9, kSrDrawBinding = 0x8CA6, kSrReadBinding = 0x8CAA;
+constexpr GLenum kSrColor0 = 0x8CE0, kSrFboComplete = 0x8CD5, kSrSampleBuffers = 0x80A8;
+
 static bool loadPBOFunctions() {
     if (pglGenBuffers) return true;
     pglGenBuffers = reinterpret_cast<SR_PFNGLGENBUFFERSPROC>(wglGetProcAddress("glGenBuffers"));
@@ -411,14 +416,54 @@ bool VideoCapture::ensureGpuNv12Ready() {
     return m_nv12ProbeOk;
 }
 
+static bool createScaleTarget(int w, int h, GLuint& fbo, GLuint& tex) {
+    GLint prevTex = 0, prevDraw = 0, prevRead = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv(kSrDrawBinding, &prevDraw);
+    glGetIntegerv(kSrReadBinding, &prevRead);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    pglGenFramebuffers(1, &fbo);
+    pglBindFramebuffer(kSrDrawFbo, fbo);
+    pglFramebufferTexture2D(kSrDrawFbo, kSrColor0, GL_TEXTURE_2D, tex, 0);
+    bool ok = pglCheckFramebufferStatus(kSrDrawFbo) == kSrFboComplete;
+    pglBindFramebuffer(kSrDrawFbo, prevDraw);
+    pglBindFramebuffer(kSrReadFbo, prevRead);
+    glBindTexture(GL_TEXTURE_2D, prevTex);
+    return ok;
+}
+
+bool VideoCapture::canGpuScale(int srcW, int srcH, int outW, int outH) {
+    // Only shrinking, at most 2x per axis (linear filtering aliases beyond that)
+    if (outW > srcW || outH > srcH || (outW == srcW && outH == srcH) || outW * 2 < srcW || outH * 2 < srcH) return false;
+    if (!loadPBOFunctions() || !loadShaderAndFBOFunctions()) return false;
+    if (!pglBlitFramebuffer) pglBlitFramebuffer = reinterpret_cast<SR_PFNGLBLITFRAMEBUFFERPROC>(wglGetProcAddress("glBlitFramebuffer"));
+    if (!pglBlitFramebuffer) return false;
+    GLint samples = 0;
+    glGetIntegerv(kSrSampleBuffers, &samples);
+    if (samples != 0) return false; // a multisampled back buffer cannot be blitted with scaling
+    while (glGetError() != GL_NO_ERROR) {}
+    GLuint fbo = 0, tex = 0;
+    bool ok = createScaleTarget(outW, outH, fbo, tex);
+    pglDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    return ok && glGetError() == GL_NO_ERROR;
+}
+
 void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool useNv12) {
     if (!loadPBOFunctions()) return;
     destroyGpuResources();
+    auto& rec = RecorderManager::get();
 
     m_useGpuNv12 = useNv12 && initShaderProgram();
     m_pboByteSize = m_useGpuNv12
         ? (static_cast<size_t>(outW) * outH * 3 / 2)
-        : (static_cast<size_t>(srcW) * srcH * 4);
+        : (rec.isGpuScale() ? static_cast<size_t>(outW) * outH * 4 : static_cast<size_t>(srcW) * srcH * 4);
+
+    if (!m_useGpuNv12 && rec.isGpuScale()) createScaleTarget(outW, outH, m_scaleFbo, m_scaleTex);
 
     pglGenBuffers(kNumPBOs, m_pbos);
 
@@ -551,6 +596,8 @@ void VideoCapture::destroyGpuResources() {
     }
     if (m_nv12Tex != 0) { glDeleteTextures(1, &m_nv12Tex); m_nv12Tex = 0; }
     if (m_srcTex != 0) { glDeleteTextures(1, &m_srcTex); m_srcTex = 0; }
+    if (m_scaleFbo != 0 && pglDeleteFramebuffers) { pglDeleteFramebuffers(1, &m_scaleFbo); m_scaleFbo = 0; }
+    if (m_scaleTex != 0) { glDeleteTextures(1, &m_scaleTex); m_scaleTex = 0; }
     m_cachedSrcW = m_cachedSrcH = m_cachedOutW = m_cachedOutH = 0;
     m_pboPrimedCount = 0;
     m_pendHead = m_pendCount = 0;
@@ -614,7 +661,8 @@ void VideoCapture::onSwapBuffers() {
     int outH = rec.getOutHeight();
     bool wantNv12 = rec.isNv12Pipeline();
 
-    if (srcW != m_cachedSrcW || srcH != m_cachedSrcH || outW != m_cachedOutW || outH != m_cachedOutH || m_pbos[0] == 0) {
+    if (srcW != m_cachedSrcW || srcH != m_cachedSrcH || outW != m_cachedOutW || outH != m_cachedOutH || m_pbos[0] == 0 ||
+        (m_scaleFbo != 0) != rec.isGpuScale()) {
         initGpuResources(srcW, srcH, outW, outH, wantNv12);
         reset();
     }
@@ -695,7 +743,24 @@ void VideoCapture::onSwapBuffers() {
         // GL_BGRA is native 32-bit aligned GPU DMA on Windows (avoids slow driver RGB24 swizzle)
         glReadBuffer(GL_BACK);
         pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[writeIdx]);
-        glReadPixels(0, 0, srcW, srcH, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+        if (m_scaleFbo != 0) {
+            // Shrink on the video card, then read back the small image only
+            GLint prevDraw = 0, prevRead = 0;
+            glGetIntegerv(kSrDrawBinding, &prevDraw);
+            glGetIntegerv(kSrReadBinding, &prevRead);
+            GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
+            if (wasScissor) glDisable(GL_SCISSOR_TEST);
+            pglBindFramebuffer(kSrDrawFbo, m_scaleFbo);
+            pglBlitFramebuffer(0, 0, srcW, srcH, 0, 0, outW, outH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            pglBindFramebuffer(kSrReadFbo, m_scaleFbo);
+            glReadBuffer(kSrColor0);
+            glReadPixels(0, 0, outW, outH, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+            pglBindFramebuffer(kSrReadFbo, prevRead);
+            pglBindFramebuffer(kSrDrawFbo, prevDraw);
+            if (wasScissor) glEnable(GL_SCISSOR_TEST);
+        } else {
+            glReadPixels(0, 0, srcW, srcH, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+        }
     }
 
     const bool hasFence = (pglFenceSync && pglClientWaitSync && pglDeleteSync);

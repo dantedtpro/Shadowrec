@@ -1,4 +1,15 @@
 # Changelog
+## v1.4.12
+- Attempt Clips (on by default): replays saved on death or level completion start at the attempt, without restarting FFmpeg.
+## v1.4.11
+- Saving a replay copies the buffer in small slices, so it no longer blocks the video for the whole copy.
+- New experimental option "Downscale on GPU".
+## v1.4.10
+- New experimental option "Direct GPU Color (NVIDIA/AMD)": removes the CPU color conversion. Falls back automatically if FFmpeg fails.
+## v1.4.9
+- Mic and extra tracks are locked to the video clock: delay can no longer accumulate, gaps become silence.
+- Minimizing the game no longer shifts extra tracks.
+- A warning is shown when an extra track captured no sound.
 ## v1.4.8
 - Extra tracks: EXE button opens a file dialog; full paths are accepted.
 - Loopback: stream flags changed to match Microsoft's sample, better process-root selection, error code shown in the mixer.

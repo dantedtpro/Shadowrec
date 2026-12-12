@@ -55,7 +55,11 @@ public:
 
     bool startSession(std::string const& sessionName, int srcWidth, int srcHeight);
     void stopSession(bool keepRecording, std::string const& suffixTag = "");
-    bool saveReplayBuffer(std::string const& customTag = "Replay", bool snapshotInWorker = true);
+    bool saveReplayBuffer(std::string const& customTag = "Replay", bool snapshotInWorker = true,
+                          std::chrono::steady_clock::time_point since = {});
+    // Attempt clips: the replay saved on death starts where the attempt started (FFmpeg is never restarted).
+    void markAttemptStart() { m_attemptStart = std::chrono::steady_clock::now(); }
+    std::chrono::steady_clock::time_point attemptStart() const;
     void addChapterMarker(std::string const& title);
     void recoverOrphanedRecordings();
 
@@ -69,6 +73,7 @@ public:
     int getSrcHeight() const { return m_srcHeight; }
     int getOutWidth() const { return m_outWidth; }
     int getOutHeight() const { return m_outHeight; }
+    bool isGpuScale() const { return m_gpuScale; }
     bool isNv12Pipeline() const { return m_nv12Pipeline.load(); }
     void handleWindowResize(int newW, int newH);
     size_t getCurrentRamUsageMB() const;
@@ -131,6 +136,7 @@ private:
     int m_srcHeight = 0;
     int m_outWidth = 0;
     int m_outHeight = 0;
+    bool m_gpuScale = false; // frames arrive already shrunk to the output size
     std::atomic<bool> m_nv12Pipeline{false};
     std::atomic<bool> m_resizePending{false};
     std::atomic<int> m_pendingResizeW{0};
@@ -152,6 +158,9 @@ private:
     bool m_extraActive[kMaxExtraTracks] = {false, false, false};
     // Set after FFmpeg failed with extra tracks active: record without them until GD restarts.
     std::atomic<bool> m_skipExtras{false};
+    // "Direct GPU color": BGRA straight to NVENC/AMF. Disabled until GD restarts if FFmpeg fails with it.
+    bool m_usedFastColor = false;
+    std::atomic<bool> m_fastColorFailed{false};
     bool retryWithoutExtras();
     HANDLE m_hStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION m_ffmpegProc{};
@@ -179,9 +188,11 @@ private:
     RawBuf m_ringBuf;
     uint64_t m_ringReadPos = 0;
     uint64_t m_ringWritePos = 0;
+    uint64_t m_ringGen = 0; // bumped (under m_replayMutex) whenever positions are rebased
     std::deque<RingChunkMeta> m_ringMeta;
     void appendToRingBuffer(const uint8_t* data, size_t len);
-    bool copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize);
+    bool copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize, std::chrono::steady_clock::time_point since = {});
+    std::chrono::steady_clock::time_point m_attemptStart{}; // main thread only
     std::atomic<int> m_snapshotsInFlight{0};
 
     std::filesystem::path m_tempFile;

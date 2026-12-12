@@ -9,6 +9,8 @@ public:
     void onSwapBuffers();
     void reset();
     bool ensureGpuNv12Ready();
+    // True if the back buffer can be shrunk to outW x outH on the video card before reading it back.
+    bool canGpuScale(int srcW, int srcH, int outW, int outH);
     bool isUsingGpuNv12() const { return m_useGpuNv12; }
     bool isUsingPersistentPBO() const { return m_usePersistent; }
     void releasePersistentPbo(int index);
@@ -26,6 +28,8 @@ private:
     std::atomic<bool> m_pboInUseByWriter[kNumPBOs]{};
 
     unsigned int m_srcTex = 0;
+    unsigned int m_scaleFbo = 0;
+    unsigned int m_scaleTex = 0;
     unsigned int m_nv12Fbo = 0;
     unsigned int m_nv12Tex = 0;
     unsigned int m_nv12Program = 0;

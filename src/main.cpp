@@ -225,7 +225,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         bool isRep = m_fields->m_pendingCompleteReplay;
         if (!RecorderManager::get().isActive()) return;
         if (isRep) {
-            RecorderManager::get().saveReplayBuffer(tag);
+            RecorderManager::get().saveReplayBuffer(tag, true, RecorderManager::get().attemptStart());
         } else if (m_fields->m_startedByLevelEntry) {
             RecorderManager::get().stopSession(true, tag);
             m_fields->m_startedByLevelEntry = false;
@@ -246,6 +246,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         if (!PlayLayer::init(level, dontCreateObjects) || !level) return false;
         log::info("ShadowRec: PlayLayer::init reached");
         SettingsCache::get().initListeners();
+        RecorderManager::get().markAttemptStart();
         m_fields->m_bestBeforeAttempt = level->m_normalPercent;
         m_fields->m_attemptStartPct = this->getCurrentPercentInt();
 
@@ -304,7 +305,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
 
             if (isReplay) {
                 if (shouldKeep) {
-                    RecorderManager::get().saveReplayBuffer(smartTag);
+                    RecorderManager::get().saveReplayBuffer(smartTag, true, RecorderManager::get().attemptStart());
                 }
             } else if (scope != "Always in GD" && !saveOnExit && m_fields->m_startedByLevelEntry) {
                 RecorderManager::get().stopSession(shouldKeep, smartTag);
@@ -316,6 +317,7 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         }
 
         PlayLayer::resetLevel();
+        RecorderManager::get().markAttemptStart();
         m_fields->m_attemptStartPct = this->getCurrentPercentInt();
 
         bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");

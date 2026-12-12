@@ -55,13 +55,6 @@ static FMOD_RESULT F_CALLBACK fmodCaptureCallback(
             if (wantMic && !micHealthy && rec.hasFirstVideoFrameSent()) {
                 if (!s_micOutageCounted.exchange(true, std::memory_order_relaxed)) rec.recordAudioDrop();
             }
-            int gameRate = std::max(8000, AudioCapture::get().getGameSampleRate());
-            size_t micFrames = (gameRate == 48000)
-                ? static_cast<size_t>(length)
-                : std::max<size_t>(1, static_cast<size_t>(static_cast<double>(length) * 48000.0 / static_cast<double>(gameRate)));
-            thread_local std::vector<float> silence;
-            silence.assign(micFrames * 2, 0.0f);
-            rec.pushMicAudio(silence.data(), silence.size());
         }
     } else {
         for (unsigned int i = 0; i < length; ++i) {

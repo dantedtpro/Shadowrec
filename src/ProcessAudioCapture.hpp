@@ -43,7 +43,7 @@ public:
     // exeName: "Discord" or "Discord.exe" (case-insensitive). The whole process tree of the root process is captured.
     void configure(std::string exeName, std::string title);
     // Starts capture + writer. `pipe` must be a created named pipe (server end); `gate` is set when the first video frame was sent.
-    bool start(HANDLE pipe, std::atomic<bool> const* gate);
+    bool start(HANDLE pipe, std::atomic<bool> const* gate, std::atomic<bool> const* paused);
     // Stops both threads (cancels blocked pipe I/O). Safe to call repeatedly. Does NOT close the pipe.
     void stop();
 
@@ -71,6 +71,14 @@ private:
     HANDLE m_dataEvt = nullptr;
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_attached{false};
+    std::atomic<bool> const* m_paused = nullptr;
+    std::atomic<float> m_maxPeak{0.0f};
+
+public:
+    // Loudest sample captured this session (0 = the app never delivered sound)
+    float sessionPeak() const { return m_maxPeak.load(std::memory_order_relaxed); }
+
+private:
     std::atomic<int> m_stage{0};
     std::atomic<unsigned long> m_hr{0};
     std::atomic<float> m_peak{0.0f};

@@ -5,13 +5,23 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.4.8",
+	"version": "v1.4.12",
 	"developer": "ShadowRec",
 	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
 	"settings": {
+		"sec-star": {
+			"type": "title",
+			"name": "* RECOMMENDED: NO STUTTER *"
+		},
+		"replay-attempt-only": {
+			"name": "* Attempt Clips (no death stutter)",
+			"description": "<cy>Recommended.</c> Each saved death clip holds only that attempt, and FFmpeg is <cg>never restarted</c> when you die.\nNeeds Replay Buffer Mode ON and Replay Duration longer than your longest attempt. F9 still saves the whole buffer.",
+			"type": "bool",
+			"default": true
+		},
 		"sec-basic": {
 			"type": "title",
 			"name": "1. Basic Setup"
@@ -407,6 +417,18 @@
 			"type": "bool",
 			"name": "GPU NV12 Conversion (Experimental)",
 			"description": "Converts frames to NV12 on the GPU (less PCIe/RAM bandwidth) but adds render-thread GL state changes and uses point-sampled chroma. Can crash or corrupt video on some older AMD drivers. Recommended: OFF (BGRA is the safest for official records).",
+			"default": false
+		},
+		"fast-color-path": {
+			"name": "Direct GPU Color (NVIDIA/AMD)",
+			"description": "Experimental. The video card converts the colors instead of the CPU. Only with NVENC or AMF, and Native resolution or Downscale on GPU. Colors may differ slightly: compare a test clip.",
+			"type": "bool",
+			"default": false
+		},
+		"gpu-downscale": {
+			"name": "Downscale on GPU",
+			"description": "Experimental. When Resolution is smaller than the game window, the video card shrinks the image before it is read back (less CPU and RAM). Up to 2x smaller.",
+			"type": "bool",
 			"default": false
 		},
 		"ffmpeg-priority": {

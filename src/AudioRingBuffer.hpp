@@ -28,6 +28,10 @@ public:
         m_writeIdx.store(0, std::memory_order_relaxed);
     }
 
+    size_t size() const {
+        return m_writeIdx.load(std::memory_order_acquire) - m_readIdx.load(std::memory_order_relaxed);
+    }
+
     bool push(const float* data, size_t count) {
         if (m_buf.empty() || count == 0 || count >= kCapacity) return false;
         size_t w = m_writeIdx.load(std::memory_order_relaxed);
