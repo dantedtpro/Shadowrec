@@ -1,46 +1,73 @@
-# GD ShadowRec (v1.2.0)
+# GD ShadowRec (v1.4.14)
 
-GD ShadowRec is a native hardware-accelerated screen recorder and contiguous-RAM Replay Buffer for Geometry Dash (Windows / Geode SDK v6.1.0 / GD 2.2091). Engineered for minimal FPS, CPU, and RAM impact with zero gameplay interference and smart automation tailored for Geometry Dash runs.
+GD ShadowRec is a screen recorder and replay buffer for Geometry Dash on Windows (GD 2.2091, Geode 6.1.0). It records the game directly from its OpenGL back buffer, encodes with the GPU when one is available, and keeps a rolling replay in RAM when you want to save something that already happened.
 
-## FFmpeg Setup (1-Click Automatic or Manual)
-When opening ShadowRec Studio for the first time, if `ffmpeg.exe` is not detected, the mod can download and extract it automatically in 1 click without leaving Geometry Dash (or you can install it via `winget install Gyan.FFmpeg`).
+It can record the game, your microphone, and up to three other apps on separate audio tracks. Up to five tracks in total (Game, Mic, Extra 1-3) show up in the audio mixer.
 
-### Manual Setup (Optional)
-1. Download FFmpeg (Windows 64-bit - gyan.dev Essentials): `https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip`
-2. Extract `bin/ffmpeg.exe` to a permanent folder (e.g. `C:\ffmpeg\ffmpeg.exe`).
-3. In Geometry Dash, open **ShadowRec Studio -> Settings -> 4. Advanced & Paths -> Path to ffmpeg.exe** and select `ffmpeg.exe` (or leave as `ffmpeg.exe` if in Windows `PATH`).
+## Setup
 
-## Key Features
+FFmpeg is required. If `ffmpeg.exe` is not found when you start recording, the mod offers a 1-click download that puts it in the mod folder.
 
-### Performance & Low-RAM Architecture
-- **Persistent-Mapped BGRA PBOs + Non-Blocking GPU Fences:** Automatically enables `GL_ARB_buffer_storage` persistent coherent PBOs on OpenGL 4.4+ GPUs (zero `memcpy` on GD's render thread) with safe fallback to 0-ns fence-polled PBOs.
-- **Keyframe-Aligned Contiguous Ring Buffer + Emergency Recovery:** Stores compressed MPEG-TS replay data in a single flat ring buffer with zero heap fragmentation, aligns saved clips to clean keyframes (no frozen first second), and includes an automatic `.ts` fallback so clips are never lost.
-- **Automatic Hardware Encoding (`Auto (GPU)`):** Detects and probes NVENC (NVIDIA), AMF (AMD), and QSV (Intel) at runtime, with HEVC/H.265 support for ~38% smaller RAM buffers and automatic `libx264` fallback.
-- **Anti-Desync A/V Synchronization:** Synchronizes game audio (FMOD) and 10 ms microphone capture (`miniaudio`) to the first video frame, with a background-thread frame duplicator that keeps audio and video locked even if GD drops FPS.
-- **Process Priority & Minimize Pause:** Runs FFmpeg at `BELOW_NORMAL` priority so Geometry Dash always keeps CPU priority, and pauses capture cleanly when minimized.
+If you prefer to install it yourself:
 
-### Built for Geometry Dash
-- **Smart Auto-Tagging:** Automatically names clips with StartPos ranges, New Bests, and attempt counts (e.g., `Bloodbath_PB_42-88%_Att142_2026-12-11_16-30-00.mp4`).
-- **Automatic Session Chapters:** Embeds native MP4/MKV chapter markers on New Bests, significant deaths, and 100% completions during long direct recordings (zero re-encoding).
-- **Live RAM Estimator:** Displays estimated RAM usage directly on the Replay Buffer duration control based on your bitrate, codec, rate control, and audio tracks.
-- **Per-Level Whitelist:** Toggle `REC: ON` / `REC: OFF` directly from any level's info page.
-- **Live 2-Track Audio Mixer:** Separate Game + Microphone tracks (or 1 mixed track), up to 500% gain, smooth noise gate with soft-limiter, quick mute toggles, and live mic switching.
-- **1-Click Raw / Demonlist Mode (`RAW LIST`):** Instantly switches to Direct Recording + crash-safe `.mkv` + `1 Track (Mixed)` (so clicks are always audible on YouTube/Drive) + Save on Exit.
-- **Live Frame Integrity Monitor:** Tracks dropped/padded frames in real time (`0 DROPS`) and reports exact integrity when your recording finishes saving.
-- **Clean Screen:** no on-screen overlay, nothing distracts you during attempts.
+1. Download a Windows build from gyan.dev (the Essentials build is enough).
+2. Extract `ffmpeg.exe` to a folder you keep, for example `C:\ffmpeg\ffmpeg.exe`.
+3. In Geometry Dash, open **ShadowRec > Settings > Advanced & Paths > Path to ffmpeg.exe** and pick the file. If `ffmpeg.exe` is in your Windows `PATH`, you can leave the default.
+
+## Recording modes
+
+- **Replay Buffer (default):** Keeps the last few seconds of gameplay in RAM and writes nothing to disk until you save. Press the save hotkey (F9 by default) or let the mod save attempt clips automatically. You can change the buffer length with the seconds button in the main panel; the RAM estimate updates with it.
+- **Direct recording:** Records one continuous file per level entry. Dying does not stop or restart FFmpeg; it only adds a chapter marker. When you complete the level, recording continues for the end-screen time (8 seconds by default) and then stops and saves.
+- **Practice Mode:** Not recorded automatically unless **Record in Practice Mode** is on. If a session was started automatically and you switch to Practice while that option is off, the session is stopped and discarded when you die, finish, or leave.
+- **RAW LIST:** A one-click preset for raw footage. It turns on Direct recording, MKV, one mixed audio track, microphone, and save on exit.
+
+## Audio
+
+Open the mod panel and look at the **AUDIO MIXER** card. Game audio and microphone have their own volume, meter, and mute controls there. The **TRACKS** button next to the title shows how many audio tracks are active and opens the **Extra tracks** window.
+
+- Each extra track is for one application (Discord, a browser, music, and so on). Turn it on with its `I/O` button, then pick its `.exe` with `EXE` (or type the process name in the settings).
+- Enabled tracks with an app set are counted in the mixer and in the RAM estimate. With all three extras on, the mixer shows Game + Mic + 3 extra tracks (5 tracks).
+- You can set the track name and volume in the extra mixer or in Settings. Volume changes apply live. App selection and on/off changes apply when the next recording starts.
+- If the selected app is closed, its track stays silent and in sync. The extra mixer shows whether the app is running, being captured, or why it could not start.
+- **1 Track (Mixed)** mixes Game, Mic, and any extras into a single track. **2 Tracks** keeps Game and Mic separate and adds one track per extra app.
+- Extra tracks need Windows 10 version 2004 (build 19041) or newer. On older Windows versions recording still works without them.
+
+The microphone is opened only when needed, and it is released after 30 seconds with no active recording. Microphone setup and device changes run in the background so they do not freeze the game.
+
+## Resolution and encoder
+
+- **Native:** No scaling. This is the fastest path.
+- **1920x1080 / 1280x720:** Scaled by FFmpeg, or on the GPU if Downscale on GPU is on.
+- **854x480:** Encoded as **852x480**, because NV12 hardware encoders need a width divisible by 4. The setting keeps showing 480p.
+
+The encoder defaults to **Auto (GPU)**, which tests the available hardware encoder on a background thread. If a GPU encoder fails during recording, the mod switches to CPU `libx264` instead of stopping. GPU NV12 conversion, Direct GPU Color, and Downscale on GPU are experimental and off by default; if one of them fails at runtime, recording restarts without that feature.
+
+## Tips for smooth recordings
+
+- In Replay Buffer mode, the buffer is pre-allocated from the selected length, bitrate, quality mode, and number of audio tracks. With the default settings (16 Mbps, CQP, AAC 192 kbps, 2 tracks), 30 seconds takes about 37 MB, 45 seconds about 55 MB, and 60 seconds about 73 MB. It is capped at 512 MB and at 1/8 of currently free physical RAM.
+- FFmpeg runs at Below Normal priority by default so Geometry Dash keeps CPU priority. You can change this in Settings.
+- Try to keep your monitor's refresh rate and the recording FPS compatible. Recording at 120 or 240 FPS costs more CPU/GPU than 60 FPS.
+- If you minimize Geometry Dash while recording, capture pauses and resumes when you come back.
+
+## Output files
+
+Clips are saved to the output folder shown in Settings (the mod's `clips` folder by default). The **Folder** button opens it.
+
+- File names include the level name, tag, and timestamp. Special characters in level names are replaced with `_`.
+- Direct recordings can get automatic chapter markers for new bests, deaths, highlights, and completions.
+- Each recording also gets a `.report.txt` next to it with the encoder, resolution, FPS, frame counts, audio drops, and GPU fallback info. You can turn this off in Settings.
+- If the game crashes, the temporary file is recovered on the next launch as `Recovered_*` when the container supports it (MKV, or fragmented MP4).
+
+## Known limits
+
+- Resizing the game window while recording splits the file into "Part" files, with a short gap while FFmpeg restarts.
+- Audio and video are synced by sample count. Very long sessions on some USB microphones can drift slightly; use Mic Sync Offset in Settings if needed.
+- Never unplug or switch audio devices in the middle of an important recording.
+- Test a short clip after changing encoder, resolution, or experimental GPU options, and before recording something important.
 
 ## Requirements
-- Geometry Dash 2.2091 (Windows) with Geode v6.1.0 and `geode.node-ids` (`>=v1.13.0`).
-- FFmpeg (`ffmpeg.exe`): Installed via 1-click download, `winget install Gyan.FFmpeg`, or manually.
 
-- **Session Report:** every saved recording gets a `.report.txt` (encoder, fps, video drops/pads, audio drops, clean-exit flag).
-
-## Known limitations
-- Resizing the GD window mid-recording splits the file into "Part" files (~0.5 s gap).
-- If GD crashes, FFmpeg is killed with it (Job Object); MKV/fragmented MP4 stay playable and are recovered as `Recovered_*` on next launch.
-- Audio/video sync is sample-count based; very long sessions on USB mics may drift (use Mic Sync Offset).
-- Level names with non-ASCII characters are saved with `_` in the file name.
-- Always validate a new setup with a test run (and keep OBS as backup) before an official record.
-
-## Extra audio tracks (per application)
-In the ShadowRec menu press `+ TRACKS`: pick each program with `EXE` (file dialog), switch the track on/off and set its volume (live). You can also type the name or full path in Settings > Extra Track 1/2/3, where you can also set the track name. Each app is recorded as its own track. Requires Windows 10 version 2004 or newer. App and on/off changes take effect when a new recording starts. If the app is closed the track stays silent.
+- Geometry Dash 2.2091 for Windows.
+- Geode 6.1.0 and `geode.node-ids` v1.13.0 or newer.
+- `ffmpeg.exe` (1-click download, `winget install Gyan.FFmpeg`, or manual setup).
+- Windows 10 2004 or newer for extra per-app audio tracks.

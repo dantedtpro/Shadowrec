@@ -31,7 +31,6 @@ protected:
     void onToggleAutoEnter(cocos2d::CCObject*);
     void onToggleSaveExit(cocos2d::CCObject*);
     void onToggleAutoLaunchReplay(cocos2d::CCObject*);
-    void onClearWhitelist(cocos2d::CCObject*);
 
     void onBindSaveHotkey(cocos2d::CCObject*);
     void onBindRecHotkey(cocos2d::CCObject*);
@@ -74,7 +73,6 @@ protected:
     cocos2d::CCLabelBMFont* m_autoEnterLabel = nullptr;
     cocos2d::CCLabelBMFont* m_saveExitLabel = nullptr;
     cocos2d::CCLabelBMFont* m_autoLaunchLabel = nullptr;
-    cocos2d::CCLabelBMFont* m_wlCountLabel = nullptr;
     cocos2d::CCLabelBMFont* m_saveHkBtnLabel = nullptr;
     cocos2d::CCLabelBMFont* m_recHkBtnLabel = nullptr;
     cocos2d::CCLabelBMFont* m_fpsBtnLabel = nullptr;
@@ -86,6 +84,7 @@ protected:
     cocos2d::CCLabelBMFont* m_qualLabel = nullptr;
     float m_savedGameVolBeforeMute = 1.0f;
     std::string m_lastStatusText;
+    int m_statusTick = 0;
     bool m_lastRecActive = false;
     cocos2d::extension::CCScale9Sprite* m_gameMutePill = nullptr;
     cocos2d::CCLabelBMFont* m_repSecBtnLabel = nullptr;

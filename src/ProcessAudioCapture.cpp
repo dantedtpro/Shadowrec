@@ -342,7 +342,7 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
     HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
     m_attached.store(true);
     m_stage.store(0);
-    std::vector<float> conv;
+    static const std::vector<float> kSilence(16384, 0.0f);
     float runPeak = 0.0f;
     bool lost = false;
 
@@ -361,22 +361,22 @@ bool ExtraAudioTrack::captureSession(DWORD pid) {
             if (FAILED(cap->GetBuffer(&data, &frames, &fl, nullptr, nullptr))) { lost = true; break; }
             size_t floats = static_cast<size_t>(frames) * 2;
             if (floats > 0) {
-                if (conv.size() < floats) conv.resize(floats);
-                if ((fl & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
-                    std::fill_n(conv.begin(), floats, 0.0f);
-                } else {
-                    std::memcpy(conv.data(), data, floats * sizeof(float));
-                }
+                bool silent = (fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !data;
+                const float* src = silent ? nullptr : reinterpret_cast<const float*>(data);
                 float pk = 0.0f;
-                for (size_t i = 0; i < floats; ++i) pk = std::max(pk, std::fabs(conv[i]));
+                if (src) {
+                    for (size_t i = 0; i < floats; ++i) pk = std::max(pk, std::fabs(src[i]));
+                }
                 runPeak = std::max(pk, runPeak * 0.92f);
                 if (pk > m_maxPeak.load(std::memory_order_relaxed)) m_maxPeak.store(pk, std::memory_order_relaxed);
                 m_peak.store(std::min(runPeak, 1.0f), std::memory_order_relaxed);
-                // Chunked push (ring rejects count >= capacity); never blocks, drops are counted
+                // Push straight from the WASAPI buffer (no extra copy); silence comes from a shared zero block.
+                // Chunked push (ring rejects count >= capacity); never blocks, drops are counted.
                 size_t off = 0;
                 while (off < floats) {
-                    size_t c = std::min<size_t>(floats - off, 16384);
-                    if (!m_ring.push(conv.data() + off, c)) m_drops.fetch_add(1, std::memory_order_relaxed);
+                    size_t c = std::min<size_t>(floats - off, kSilence.size());
+                    const float* chunk = silent ? kSilence.data() : src + off;
+                    if (!m_ring.push(chunk, c)) m_drops.fetch_add(1, std::memory_order_relaxed);
                     off += c;
                 }
                 SetEvent(m_dataEvt);

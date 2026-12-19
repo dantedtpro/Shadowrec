@@ -40,7 +40,6 @@ private:
     int m_pendHead = 0;
     int m_pendCount = 0;
     int m_pboWriteIndex = 0;
-    int m_pboPrimedCount = 0;
     int m_cachedSrcW = 0;
     int m_cachedSrcH = 0;
     int m_cachedOutW = 0;

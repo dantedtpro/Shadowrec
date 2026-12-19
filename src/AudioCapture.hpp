@@ -17,7 +17,10 @@ public:
     void init();
     void ensureMicrophoneReady();
     void restartMicrophone();
-    void stopMicrophone();
+    // force=true (shutdown / error paths) always releases the device. force=false is the idle timer:
+    // it leaves the mic alone if a session started and requested it while the timer was firing.
+    void stopMicrophone(bool force = true);
+    void clearMicWanted() { m_micWanted.store(false, std::memory_order_relaxed); }
     void shutdown();
 
     int getGameSampleRate() const { return m_gameSampleRate; }
@@ -26,7 +29,7 @@ public:
     void markMicDataReceived();
     void markMicStopped();
     std::vector<AudioDeviceInfo> getAvailableMicrophones();
-    std::string getCurrentMicName() const { return m_currentMicName; }
+    std::string getCurrentMicName() const;
     float getMicPeakLevel() const;
     float getGamePeakLevel() const;
 
@@ -34,8 +37,18 @@ private:
     AudioCapture() = default;
     void initFMODTap();
     void initMicrophone(int selectedIdx, std::string defName);
+    void enqueueMicInit();
     std::mutex m_micMutex;
-    std::atomic<bool> m_micInitInFlight{false};
+    std::mutex m_micReqMutex;
+    bool m_micPending = false;
+    bool m_micWorkerRunning = false;
+    std::atomic<bool> m_micWanted{false};
+    std::atomic<bool> m_micStopping{false};
+    std::mutex m_micNameMutex;
+    std::mutex m_micListMutex;
+    std::vector<AudioDeviceInfo> m_cachedMics;
+    std::atomic<uint64_t> m_micCacheMs{0};
+    std::atomic<bool> m_micListRefreshing{false};
 
     int m_gameSampleRate = 48000;
     bool m_initialized = false;

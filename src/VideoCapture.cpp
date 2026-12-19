@@ -458,12 +458,65 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
     destroyGpuResources();
     auto& rec = RecorderManager::get();
 
-    m_useGpuNv12 = useNv12 && initShaderProgram();
+    // Build the NV12 target and GPU scale target BEFORE sizing the PBOs: if either fails at the
+    // real window size we fall back cleanly to BGRA / FFmpeg scaling instead of mismatching FFmpeg.
+    bool wantNv12 = useNv12 && initShaderProgram();
+    m_useGpuNv12 = wantNv12;
+    if (m_useGpuNv12) {
+        GLint prevTex = 0, prevFbo = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        while (glGetError() != GL_NO_ERROR) {}
+
+        glGenTextures(1, &m_srcTex);
+        glBindTexture(GL_TEXTURE_2D, m_srcTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, srcW, srcH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+
+        int fboW = outW / 4;
+        int fboH = outH * 3 / 2;
+        glGenTextures(1, &m_nv12Tex);
+        glBindTexture(GL_TEXTURE_2D, m_nv12Tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fboW, fboH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+        pglGenFramebuffers(1, &m_nv12Fbo);
+        pglBindFramebuffer(GL_FRAMEBUFFER, m_nv12Fbo);
+        pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_nv12Tex, 0);
+
+        if (pglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError() != GL_NO_ERROR) {
+            pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+            if (m_nv12Fbo) { pglDeleteFramebuffers(1, &m_nv12Fbo); m_nv12Fbo = 0; }
+            if (m_nv12Tex) { glDeleteTextures(1, &m_nv12Tex); m_nv12Tex = 0; }
+            if (m_srcTex) { glDeleteTextures(1, &m_srcTex); m_srcTex = 0; }
+            glBindTexture(GL_TEXTURE_2D, prevTex);
+            m_useGpuNv12 = false;
+        } else {
+            pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+            glBindTexture(GL_TEXTURE_2D, prevTex);
+        }
+    }
+    if (wantNv12 && !m_useGpuNv12 && rec.isActive()) {
+        // FFmpeg was launched expecting NV12: request a BGRA restart; onSwapBuffers skips frames until then.
+        rec.reportGpuNv12RuntimeFailure();
+    }
+
+    bool wantScale = !m_useGpuNv12 && rec.isGpuScale();
+    if (wantScale) {
+        if (!createScaleTarget(outW, outH, m_scaleFbo, m_scaleTex)) {
+            if (m_scaleFbo) { pglDeleteFramebuffers(1, &m_scaleFbo); m_scaleFbo = 0; }
+            if (m_scaleTex) { glDeleteTextures(1, &m_scaleTex); m_scaleTex = 0; }
+            if (rec.isActive()) rec.reportGpuScaleRuntimeFailure();
+        }
+    }
+
     m_pboByteSize = m_useGpuNv12
         ? (static_cast<size_t>(outW) * outH * 3 / 2)
-        : (rec.isGpuScale() ? static_cast<size_t>(outW) * outH * 4 : static_cast<size_t>(srcW) * srcH * 4);
-
-    if (!m_useGpuNv12 && rec.isGpuScale()) createScaleTarget(outW, outH, m_scaleFbo, m_scaleTex);
+        : (m_scaleFbo != 0 ? static_cast<size_t>(outW) * outH * 4 : static_cast<size_t>(srcW) * srcH * 4);
 
     pglGenBuffers(kNumPBOs, m_pbos);
 
@@ -525,47 +578,14 @@ void VideoCapture::initGpuResources(int srcW, int srcH, int outW, int outH, bool
             pglBufferData(GL_PIXEL_PACK_BUFFER, m_pboByteSize, nullptr, GL_STREAM_READ);
         }
     }
+    while (glGetError() != GL_NO_ERROR) {}
     pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-
-    if (m_useGpuNv12) {
-        GLint prevTex = 0, prevFbo = 0;
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-
-        glGenTextures(1, &m_srcTex);
-        glBindTexture(GL_TEXTURE_2D, m_srcTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, srcW, srcH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
-
-        int fboW = outW / 4;
-        int fboH = outH * 3 / 2;
-        glGenTextures(1, &m_nv12Tex);
-        glBindTexture(GL_TEXTURE_2D, m_nv12Tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fboW, fboH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-
-        pglGenFramebuffers(1, &m_nv12Fbo);
-        pglBindFramebuffer(GL_FRAMEBUFFER, m_nv12Fbo);
-        pglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_nv12Tex, 0);
-
-        if (pglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            m_useGpuNv12 = false;
-        }
-
-        pglBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
-        glBindTexture(GL_TEXTURE_2D, prevTex);
-    }
 
     m_cachedSrcW = srcW;
     m_cachedSrcH = srcH;
     m_cachedOutW = outW;
     m_cachedOutH = outH;
     m_pboWriteIndex = 0;
-    m_pboPrimedCount = 0;
     m_pendHead = m_pendCount = 0;
 }
 
@@ -575,18 +595,25 @@ void VideoCapture::destroyGpuResources() {
             if (m_pboFences[i]) { pglDeleteSync(m_pboFences[i]); m_pboFences[i] = nullptr; }
         }
     }
-    if (m_pbos[0] != 0 && pglDeleteBuffers) {
-        if (m_usePersistent && pglBindBuffer && pglUnmapBuffer) {
-            for (int i = 0; i < kNumPBOs; ++i) {
-                if (m_pboMappedPtr[i]) {
-                    pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]);
-                    pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-                    m_pboMappedPtr[i] = nullptr;
-                }
-                m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+    // Always unmap and clear writer flags (even if a previous persistent setup had partially failed),
+    // otherwise a stale mapped pointer or "in use" flag would leak into the next pipeline.
+    if (pglUnmapBuffer) {
+        bool bound = false;
+        for (int i = 0; i < kNumPBOs; ++i) {
+            if (m_pboMappedPtr[i] && m_pbos[i] != 0) {
+                if (pglBindBuffer) { pglBindBuffer(GL_PIXEL_PACK_BUFFER, m_pbos[i]); bound = true; }
+                pglUnmapBuffer(GL_PIXEL_PACK_BUFFER);
             }
-            pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            m_pboMappedPtr[i] = nullptr;
         }
+        if (bound && pglBindBuffer) pglBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    }
+    for (int i = 0; i < kNumPBOs; ++i) {
+        m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+        m_pboMappedPtr[i] = nullptr;
+        m_pboFences[i] = nullptr;
+    }
+    if (m_pbos[0] != 0 && pglDeleteBuffers) {
         pglDeleteBuffers(kNumPBOs, m_pbos);
         for (int i = 0; i < kNumPBOs; ++i) m_pbos[i] = 0;
     }
@@ -599,15 +626,24 @@ void VideoCapture::destroyGpuResources() {
     if (m_scaleFbo != 0 && pglDeleteFramebuffers) { pglDeleteFramebuffers(1, &m_scaleFbo); m_scaleFbo = 0; }
     if (m_scaleTex != 0) { glDeleteTextures(1, &m_scaleTex); m_scaleTex = 0; }
     m_cachedSrcW = m_cachedSrcH = m_cachedOutW = m_cachedOutH = 0;
-    m_pboPrimedCount = 0;
     m_pendHead = m_pendCount = 0;
+    m_pboByteSize = 0;
     m_usePersistent = false;
+    m_useGpuNv12 = false;
 }
 
 void VideoCapture::reset() {
     m_accumulator = 0.0;
     m_lastFrameTime = std::chrono::steady_clock::now();
-    m_pboPrimedCount = 0;
+    // Callers only reset after the previous session's writer thread was joined/stopped.
+    if (pglDeleteSync) {
+        for (int i = 0; i < kNumPBOs; ++i) {
+            if (m_pboFences[i]) { pglDeleteSync(m_pboFences[i]); m_pboFences[i] = nullptr; }
+        }
+    }
+    for (int i = 0; i < kNumPBOs; ++i) {
+        m_pboInUseByWriter[i].store(false, std::memory_order_relaxed);
+    }
     m_pendHead = m_pendCount = 0;
 }
 
@@ -666,6 +702,9 @@ void VideoCapture::onSwapBuffers() {
         initGpuResources(srcW, srcH, outW, outH, wantNv12);
         reset();
     }
+    // A runtime pipeline failure was just reported: skip frames until the main thread restarts
+    // the session with the safe format, so we never feed mismatched frame sizes to FFmpeg.
+    if ((wantNv12 && !m_useGpuNv12) || (rec.isGpuScale() && m_scaleFbo == 0)) return;
     if (!pglBindBuffer || m_pbos[0] == 0) return;
 
     int writeIdx = m_pboWriteIndex;

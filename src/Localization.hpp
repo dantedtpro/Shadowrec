@@ -53,9 +53,6 @@ public:
             ? "Al activar esto, el Replay Buffer empezara a grabar en segundo plano apenas abras Geometry Dash.\n\nConsumira un poco de CPU/GPU y ~55-60 MB de RAM (a 45s / 16 Mbps CQP) de forma constante mientras juegas. Quieres activarlo?"
             : "Enabling this starts the Replay Buffer in the background as soon as Geometry Dash opens.\n\nIt will continuously use a small amount of CPU/GPU and ~55-60 MB of RAM (at 45s / 16 Mbps CQP) while playing. Enable it?";
         if (key == "activate") return es ? "Activar" : "Enable";
-        if (key == "wl_count") return es ? "Whitelist:" : "Whitelist:";
-        if (key == "wl_levels_unit") return es ? "niveles" : "levels";
-        if (key == "clear_wl") return es ? "Limpiar" : "Clear";
 
         // Hotkeys & Video Quick Bar
         if (key == "hotkeys_title") return es ? "ATAJOS Y FPS" : "HOTKEYS & FPS";
@@ -77,34 +74,24 @@ public:
         if (key == "clip_saved") return es ? "Clip guardado: " : "Clip saved: ";
         if (key == "rec_started") return es ? "Grabacion iniciada" : "Recording started";
         if (key == "rec_stopped") return es ? "Grabacion detenida" : "Recording stopped";
-        if (key == "reset_btn") return es ? "Recom." : "Reset";
+        if (key == "reset_btn") return es ? "Recom." : "Defaults";
         if (key == "reset_title") return es ? "Valores Recomendados" : "Recommended Defaults";
         if (key == "reset_body") return es
             ? "Restaurar todas las opciones de ShadowRec a sus valores recomendados?"
             : "Restore all ShadowRec settings to their recommended values?";
         if (key == "reset_done") return es ? "Opciones restauradas a lo recomendado" : "Restored to recommended defaults";
         if (key == "confirm") return es ? "Restaurar" : "Restore";
-        if (key == "tracks_2") return es ? "2 Pistas" : "2 Tracks";
-        if (key == "tracks_1") return es ? "1 Pista" : "1 Track";
         if (key == "prac_on") return es ? "Pract: ON" : "Prac: ON";
         if (key == "prac_off") return es ? "Pract: OFF" : "Prac: OFF";
-        if (key == "badge_on") return es ? "Icono: ON" : "Badge: ON";
-        if (key == "badge_off") return es ? "Icono: OFF" : "Badge: OFF";
         if (key == "mute_on") return "ON";
-        if (key == "mute_off") return "MUTE";
+        if (key == "mute_off") return es ? "MUDO" : "MUTE";
         if (key == "replay_saved") return es ? "Replay guardado: " : "Replay saved: ";
         if (key == "ffmpeg_missing") return es
             ? "Error: No se encontro ffmpeg.exe. Configuralo en Ajustes."
             : "Error: ffmpeg.exe not found. Set its path in Settings.";
         if (key == "wl_added") return es ? "Nivel agregado a Whitelist" : "Level added to Whitelist";
         if (key == "wl_removed") return es ? "Nivel quitado de Whitelist" : "Level removed from Whitelist";
-        if (key == "wl_cleared") return es ? "Whitelist vaciada" : "Whitelist cleared";
-        if (key == "wl_clear_title") return es ? "Vaciar Whitelist" : "Clear Whitelist";
-        if (key == "wl_clear_body") return es
-            ? "Quitar todos los niveles de la Whitelist?"
-            : "Remove all levels from the Whitelist?";
         if (key == "cancel") return es ? "Cancelar" : "Cancel";
-        if (key == "clear_all") return es ? "Vaciar" : "Clear All";
 
         // Simple, clear Help Popups with Recommended values
         if (key == "help_mixer_title") return es ? "Mezclador de Audio" : "Audio Mixer";
@@ -112,12 +99,12 @@ public:
             ? "Controla el volumen del Juego (Pista 1) y de tu Microfono (Pista 2) hasta 500%.\n\n"
               "- Flechas (< >): Cambia de microfono.\n"
               "- Filtro (Gate): Silencia ruidos de fondo cuando no hablas.\n"
-              "- + PISTAS: graba otras apps (EXE elige el programa, I/O activa). Aplica en la proxima grabacion.\n\n"
+              "- Boton TRACKS: graba otras apps (EXE elige el programa, I/O activa). Aplica en la proxima grabacion.\n\n"
               "Recomendado: Juego 85-100%, Mic 100-150%, Filtro 0.01 o 0.02."
             : "Controls Game (Track 1) and Microphone (Track 2) volume up to 500%.\n\n"
               "- Arrows (< >): Switch microphone.\n"
               "- Gate: Mutes quiet background noise when you aren't speaking.\n"
-              "- + TRACKS: record other apps (EXE picks the program, I/O toggles). Applies to the next recording.\n\n"
+              "- TRACKS button: record other apps (EXE picks the program, I/O toggles). Applies to the next recording.\n\n"
               "Recommended: Game 85-100%, Mic 100-150%, Gate 0.01 or 0.02.";
 
         if (key == "help_scope_title") return es ? "Alcance de Grabacion" : "Recording Scope";
@@ -135,10 +122,10 @@ public:
 
         if (key == "help_mode_title") return es ? "Modo de Captura" : "Capture Mode";
         if (key == "help_mode_body") return es
-            ? "- Directo: Graba un video normal desde que empiezas hasta que paras.\n"
+            ? "- Directo: Un solo video continuo por nivel; las muertes solo agregan capitulos (no corta ni reinicia FFmpeg). Guarda al completar o al salir.\n"
               "- Replay (RAM): Guarda solo los ultimos segundos en memoria y crea el video cuando tocas 'Guardar Clip'.\n\n"
               "Recomendado: Replay (RAM) para clips cortos, Directo para grabar niveles completos."
-            : "- Direct: Records a normal video from start to stop.\n"
+            : "- Direct: One continuous video per level; deaths only add chapters (never cuts or restarts FFmpeg). Saves on completion or exit.\n"
               "- Replay (RAM): Keeps only the last few seconds in memory and saves when you press 'Save Clip'.\n\n"
               "Recommended: Replay (RAM) for quick clips, Direct for full runs.";
 
@@ -186,11 +173,11 @@ public:
               "- <cg>Automatizado para GD:</c> guarda solo tus <cy>100%</c>, <cy>New Best</c> y runs desde <cy>StartPos (ej. 42-100%)</c>.\n\n"
               "## 3. Como usarlo cada dia\n"
               "- <cy>Replay (RAM):</c> deja grabando en memoria y toca <cg>F9</c> (o pasa / hace PB en el nivel) para guardar los ultimos segundos al instante.\n"
-              "- <cy>Directo:</c> graba un video continuo desde que entras al nivel hasta que terminas (<cg>F10</c> inicia/para manualmente).\n"
+              "- <cy>Directo:</c> un video continuo por nivel; las muertes no cortan la grabacion (solo agregan capitulos). <cg>F10</c> inicia/para manualmente. Practice no se graba salvo que actives <cy>Pract: ON</c>.\n"
               "- <cy>Whitelist:</c> en la pantalla de cualquier nivel veras el boton <cg>REC: ON/OFF</c>.\n\n"
               "## 4. Audio de 2 Pistas y Atajos\n"
               "- Pista 1 graba <cb>solo Geometry Dash</c> (sin Discord ni musica de fondo) y Pista 2 tu <cg>Microfono</c> hasta 500% con Noise Gate suave.\n"
-              "- Con <cy>+ PISTAS</c> podes sumar hasta 3 apps (Discord, navegador...), cada una en su pista.\n"
+              "- Con el boton <cy>TRACKS</c> podes sumar hasta 3 apps (Discord, navegador...), cada una en su pista.\n"
               "- Toca cualquier boton amarillo de atajo y presiona la tecla o combinacion que quieras (<cy>ESC</c> cancela).\n"
               "- Si alguna vez queres volver a la configuracion optima, usa el boton <cy>Recom.</c> arriba a la izquierda."
             : "## 1. One-Time FFmpeg Setup\n"
@@ -201,11 +188,11 @@ public:
               "- <cg>Built for GD:</c> auto-saves <cy>100%</c>, <cy>New Best</c>, and <cy>StartPos runs (e.g. 42-100%)</c>.\n\n"
               "## 3. Everyday Usage\n"
               "- <cy>Replay (RAM):</c> buffers the last X seconds in memory; press <cg>F9</c> (or beat/PB a level) to save instantly.\n"
-              "- <cy>Direct Mode:</c> records continuously until stopped (<cg>F10</c> starts/stops manually).\n"
+              "- <cy>Direct Mode:</c> one continuous video per level; deaths add chapter markers but never cut/restart FFmpeg. <cg>F10</c> starts/stops manually. Practice is not recorded unless <cy>Pract: ON</c>.\n"
               "- <cy>Whitelist:</c> use the <cg>REC: ON/OFF</c> button on any level page.\n\n"
               "## 4. 2-Track Audio & Custom Hotkeys\n"
               "- Track 1 isolates <cb>Geometry Dash audio</c> and Track 2 records your <cg>Microphone</c> up to 500% with a smooth Noise Gate.\n"
-              "- Use <cy>+ TRACKS</c> to add up to 3 apps (Discord, browser...), each on its own track.\n"
+              "- Use the <cy>TRACKS</c> button to add up to 3 apps (Discord, browser...), each on its own track.\n"
               "- Click any gold hotkey pill and press any key or combo (<cy>ESC</c> cancels).\n"
               "- Click <cy>Defaults</c> (top-left) anytime to restore the optimal settings.";
 

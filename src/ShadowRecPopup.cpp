@@ -1,14 +1,17 @@
 #include "ShadowRecPopup.hpp"
 #include "RecorderManager.hpp"
+#include "ReplayEstimator.hpp"
 #include "VideoCapture.hpp"
 #include "WhitelistManager.hpp"
 #include "Localization.hpp"
 #include "SettingsCache.hpp"
 #include "KeybindUtils.hpp"
 #include "HelpInfoPopup.hpp"
+#include "WinPathUtils.hpp"
 #include <format>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 
 using namespace geode::prelude;
 
@@ -28,21 +31,22 @@ namespace NativeTheme {
 
 // Number of audio tracks the output file will contain: Game + Mic (or 1 mixed) + enabled per-application tracks.
 static int effectiveAudioTrackCount() {
-    auto m = Mod::get();
-    if (m->getSettingValue<std::string>("audio-tracks") == "1 Track (Mixed)") return 1;
+    return shadowrec::currentAudioTrackCount();
+}
+
+// Sources shown in the mixer: Game + Mic (or the mixed pair) + every enabled extra track with an app set.
+static int mixerTrackCount() {
+    auto* mod = Mod::get();
     int n = 2;
     if (ExtraAudioTrack::isSupported()) {
         for (int i = 1; i <= 3; ++i) {
-            auto key = std::format("extra{}-", i);
-            if (m->getSettingValue<bool>(key + "enabled") && !m->getSettingValue<std::string>(key + "process").empty()) ++n;
+            std::string key = std::format("extra{}-", i);
+            if (mod->getSettingValue<bool>(key + "enabled") &&
+                !mod->getSettingValue<std::string>(key + "process").empty()) {
+                ++n;
+            }
         }
     }
-    return n;
-}
-
-static int enabledExtraCount() {
-    int n = 0;
-    for (int i = 1; i <= 3; ++i) if (Mod::get()->getSettingValue<bool>(std::format("extra{}-enabled", i))) ++n;
     return n;
 }
 
@@ -52,6 +56,8 @@ class ExtraMixerPopup : public geode::Popup {
     CCLabelBMFont* m_status[3] = {};
     CCLabelBMFont* m_volLabel[3] = {};
     CCLabelBMFont* m_name[3] = {};
+    std::string m_lastName[3];
+    std::string m_lastStatus[3];
 
     bool init() override {
         if (!Popup::init(320.f, 226.f, "GJ_square02.png")) return false;
@@ -126,6 +132,8 @@ class ExtraMixerPopup : public geode::Popup {
         auto name = Mod::get()->getSettingValue<std::string>(key + "name");
         if (name.empty()) name = ExtraAudioTrack::exeFileName(Mod::get()->getSettingValue<std::string>(key + "process"));
         if (name.empty()) name = Localization::isSpanish() ? "(elegi con EXE)" : "(pick with EXE)";
+        if (name == m_lastName[i]) return; // unchanged: avoid re-layout every tick
+        m_lastName[i] = name;
         m_name[i]->setString(name.c_str());
         m_name[i]->limitLabelWidth(130.f, 0.35f, 0.1f);
     }
@@ -150,7 +158,8 @@ class ExtraMixerPopup : public geode::Popup {
     }
 
     void onToggle(CCObject* sender) {
-        auto key = std::format("extra{}-enabled", static_cast<CCNode*>(sender)->getTag() + 1);
+        static char const* const kEnabledKeys[3] = { "extra1-enabled", "extra2-enabled", "extra3-enabled" };
+        auto key = kEnabledKeys[std::clamp(static_cast<CCNode*>(sender)->getTag(), 0, 2)];
         Mod::get()->setSettingValue<bool>(key, !Mod::get()->getSettingValue<bool>(key));
         Notification::create(Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
     }
@@ -158,15 +167,17 @@ class ExtraMixerPopup : public geode::Popup {
     void tick(float) {
         auto& rec = RecorderManager::get();
         bool es = Localization::isSpanish();
+        static char const* const kEnabledKeys[3] = { "extra1-enabled", "extra2-enabled", "extra3-enabled" };
         for (int i = 0; i < 3; ++i) {
             if (!m_status[i]) continue;
             refreshName(i);
             bool live = rec.isActive() && rec.extraTrackActive(i);
             bool attached = live && rec.extraTrack(i).isAttached();
-            bool enabled = Mod::get()->getSettingValue<bool>(std::format("extra{}-enabled", i + 1));
+            bool enabled = Mod::get()->getSettingValue<bool>(kEnabledKeys[i]);
             char const* text = !enabled ? "OFF"
                 : attached ? (es ? "capturando" : "capturing")
                 : live ? (es ? "esperando la app" : "waiting for app")
+                : rec.isActive() ? (es ? "sin iniciar" : "not started")
                 : (es ? "sin grabar" : "not recording");
             std::string shown = text;
             if (live && !attached && enabled) {
@@ -174,7 +185,10 @@ class ExtraMixerPopup : public geode::Popup {
                 if (t.errorStage() == 1) shown = es ? "app cerrada" : "app not running";
                 else if (t.errorStage() > 1) shown = std::format("error {} {:08X}", t.errorStage(), t.errorCode());
             }
-            m_status[i]->setString(shown.c_str());
+            if (shown != m_lastStatus[i]) {
+                m_lastStatus[i] = std::move(shown);
+                m_status[i]->setString(m_lastStatus[i].c_str());
+            }
             m_meter[i]->setScaleX(live ? std::clamp(rec.extraTrack(i).peak(), 0.01f, 1.0f) : 0.01f);
         }
     }
@@ -192,16 +206,7 @@ public:
 };
 
 static int estimateReplayRamMB(int seconds) {
-    auto m = Mod::get();
-    double vMbps = static_cast<double>(m->getSettingValue<int64_t>("video-bitrate-mbps"));
-    double aKbps = static_cast<double>(m->getSettingValue<int64_t>("audio-bitrate-kbps"));
-    bool useCQP = (m->getSettingValue<std::string>("rate-control") != "Constant Bitrate (CBR)");
-    std::string enc = m->getSettingValue<std::string>("video-encoder");
-    bool isHevc = (enc == "hevc_nvenc" || enc == "hevc_amf");
-    int tracks = effectiveAudioTrackCount();
-    double codecFactor = isHevc ? 0.62 : 1.0;
-    double effectiveMbps = (vMbps * (useCQP ? 0.55 : 1.0) * codecFactor) + ((aKbps * tracks) / 1000.0);
-    return std::max(8, static_cast<int>(std::round((seconds * effectiveMbps / 8.0) * 1.06)));
+    return shadowrec::currentReplayEstimatedMB(seconds);
 }
 
 ShadowRecPopup* ShadowRecPopup::create() {
@@ -267,6 +272,7 @@ void ShadowRecPopup::rebuildUI() {
     m_contentContainer->removeAllChildrenWithCleanup(true);
     m_listeningHotkeySlot = 0;
     m_heldModifierMask = 0;
+    m_statusTick = 0;
     m_lastStatusText.clear();
     m_lastRecActive = RecorderManager::get().isActive();
     m_gameMutePill = nullptr;
@@ -677,7 +683,7 @@ void ShadowRecPopup::rebuildUI() {
     m_contentContainer->addChild(hkTitle, 5);
 
     auto curRes = Mod::get()->getSettingValue<std::string>("resolution");
-    std::string shortRes = (curRes == "1920x1080") ? "1080p" : ((curRes == "1280x720") ? "720p" : ((curRes == "854x480") ? "480p" : "Native"));
+    std::string shortRes = (curRes == "1920x1080") ? "1080p" : ((curRes == "1280x720") ? "720p" : ((curRes == "852x480" || curRes == "854x480") ? "480p" : "Native"));
     auto resPill = createPill({ 48.f, 14.f }, NativeTheme::PillBlue, 235);
     m_resBtnLabel = CCLabelBMFont::create(shortRes.c_str(), "bigFont.fnt");
     m_resBtnLabel->setScale(0.19f / 0.35f);
@@ -874,12 +880,16 @@ void ShadowRecPopup::updateUI(float) {
         }
     }
     bool nowActive = rec.isActive();
+    bool forceStatus = false;
     if (nowActive != m_lastRecActive && m_toggleRecBtn) {
         m_lastRecActive = nowActive;
+        forceStatus = true;
         auto recSpr = ButtonSprite::create(Localization::tr(nowActive ? "stop_rec" : "start_rec").c_str(), "goldFont.fnt", nowActive ? "GJ_button_06.png" : "GJ_button_01.png", 0.55f);
         recSpr->setScale(0.58f);
         m_toggleRecBtn->setNormalImage(recSpr);
     }
+    // Status text only needs a few refreshes per second (it formats strings and reads replay stats under lock).
+    if (!forceStatus && (++m_statusTick % 4) != 0) return;
 
     std::string nextStatus;
     ccColor3B nextTextColor = NativeTheme::TextWhite;
@@ -904,8 +914,8 @@ void ShadowRecPopup::updateUI(float) {
         nextStatus = (drops == 0)
             ? std::format("{} [{}] - 0 DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag())
             : std::format("{} [{}] - {} VIDEO / {} AUDIO DROPS", Localization::tr("status_rec"), rec.getActiveEncoderTag(), vDrops, aDrops);
-        nextTextColor = (drops == 0) ? ccColor3B{ 255, 120, 120 } : NativeTheme::TextGold;
-        nextBannerColor = { 70, 18, 22 };
+        nextTextColor = (drops == 0) ? NativeTheme::TextCyan : ccColor3B{ 255, 120, 120 };
+        nextBannerColor = (drops == 0) ? ccColor3B{ 15, 45, 75 } : ccColor3B{ 70, 18, 22 };
     }
 
     if (nextStatus != m_lastStatusText) {
@@ -1063,24 +1073,6 @@ void ShadowRecPopup::onToggleAutoLaunchReplay(CCObject*) {
     );
 }
 
-void ShadowRecPopup::onClearWhitelist(CCObject*) {
-    geode::createQuickPopup(
-        Localization::tr("wl_clear_title"),
-        Localization::tr("wl_clear_body"),
-        Localization::tr("cancel"),
-        Localization::tr("clear_all"),
-        [this](auto, bool btn2) {
-            if (btn2) {
-                WhitelistManager::clearAll();
-                if (m_wlCountLabel) {
-                    m_wlCountLabel->setString(std::format("{} 0 {}", Localization::tr("wl_count"), Localization::tr("wl_levels_unit")).c_str());
-                }
-                Notification::create(Localization::tr("wl_cleared"), NotificationIcon::Success)->show();
-            }
-        }
-    );
-}
-
 void ShadowRecPopup::onBindSaveHotkey(CCObject*) {
     m_listeningHotkeySlot = 1;
     SettingsCache::get().isBindingHotkey.store(true, std::memory_order_relaxed);
@@ -1109,7 +1101,7 @@ void ShadowRecPopup::onCycleResolution(CCObject*) {
     else if (cur == "1280x720") next = "854x480";
     else next = "Native";
     Mod::get()->setSettingValue<std::string>("resolution", next);
-    std::string shortRes = (next == "1920x1080") ? "1080p" : ((next == "1280x720") ? "720p" : ((next == "854x480") ? "480p" : "Native"));
+    std::string shortRes = (next == "1920x1080") ? "1080p" : ((next == "1280x720") ? "720p" : ((next == "852x480" || next == "854x480") ? "480p" : "Native"));
     if (m_resBtnLabel) m_resBtnLabel->setString(shortRes.c_str());
     Notification::create(Localization::tr("mode_next_session"), NotificationIcon::Info)->show();
 }
@@ -1154,35 +1146,57 @@ void ShadowRecPopup::onResetRecommended(CCObject*) {
         [this](auto, bool btn2) {
             if (!btn2) return;
             auto m = Mod::get();
+            // Restore EVERY setting to its mod.json default (language is preserved).
+            std::string keepLanguage = m->getSettingValue<std::string>("language");
+            m->setSettingValue<bool>("replay-attempt-only", true);
             m->setSettingValue<bool>("enabled", true);
-            m->setSettingValue<std::string>("record-scope", "Any Level");
-            m->setSettingValue<bool>("auto-record-on-enter", true);
-            m->setSettingValue<bool>("save-on-exit", false);
-            m->setSettingValue<std::string>("save-mode", "100% or New Best");
-            m->setSettingValue<int64_t>("min-percent-save", 20);
-            m->setSettingValue<bool>("record-practice", false);
             m->setSettingValue<bool>("replay-buffer-mode", true);
-            m->setSettingValue<bool>("auto-replay-on-launch", false);
             m->setSettingValue<int64_t>("replay-seconds", 45);
             m->setSettingValue<std::string>("save-hotkey-combo", "F9");
             m->setSettingValue<std::string>("toggle-rec-hotkey-combo", "F10");
+            m->setSettingValue<std::string>("record-scope", "Any Level");
+            m->setSettingValue<bool>("auto-record-on-enter", true);
+            m->setSettingValue<std::string>("save-mode", "100% or New Best");
+            m->setSettingValue<int64_t>("min-percent-save", 20);
+            m->setSettingValue<int64_t>("end-screen-seconds", 8);
+            m->setSettingValue<bool>("save-on-exit", false);
+            m->setSettingValue<bool>("record-practice", false);
+            m->setSettingValue<bool>("auto-replay-on-launch", false);
             m->setSettingValue<std::string>("resolution", "Native");
             m->setSettingValue<int64_t>("fps", 60);
             m->setSettingValue<std::string>("video-encoder", "Auto (GPU)");
             m->setSettingValue<std::string>("quality-preset", "Speed");
+            m->setSettingValue<std::string>("container-format", "mp4");
+            m->setSettingValue<bool>("record-mic", true);
+            m->setSettingValue<std::string>("audio-tracks", "2 Tracks (Game + Mic Separated)");
+            for (int i = 1; i <= 3; ++i) {
+                m->setSettingValue<bool>(std::format("extra{}-enabled", i), false);
+                m->setSettingValue<std::string>(std::format("extra{}-process", i), "");
+                m->setSettingValue<std::string>(std::format("extra{}-name", i), "");
+                m->setSettingValue<double>(std::format("extra{}-volume", i), 1.0);
+            }
+            m->setSettingValue<double>("game-volume", 1.0);
+            m->setSettingValue<double>("mic-volume", 1.0);
+            m->setSettingValue<double>("mic-noise-gate", 0.01);
+            m->setSettingValue<int64_t>("mic-sync-offset-ms", 0);
+            m->setSettingValue<int64_t>("mic-device-index", -1);
+            m->setSettingValue<std::string>("audio-encoder", "aac");
+            m->setSettingValue<int64_t>("audio-bitrate-kbps", 192);
+            m->setSettingValue<std::string>("ffmpeg-path", "ffmpeg.exe");
+            m->setSettingValue<std::string>("output-dir", "");
+            m->setSettingValue<int64_t>("max-clips-folder-gb", 0);
             m->setSettingValue<std::string>("rate-control", "Constant Quality (CQP/CRF)");
             m->setSettingValue<int64_t>("video-bitrate-mbps", 16);
             m->setSettingValue<bool>("pause-when-minimized", true);
-            m->setSettingValue<std::string>("container-format", "mp4");
-            m->setSettingValue<std::string>("audio-tracks", "2 Tracks (Game + Mic Separated)");
-            m->setSettingValue<std::string>("audio-encoder", "aac");
-            m->setSettingValue<int64_t>("audio-bitrate-kbps", 192);
-            m->setSettingValue<bool>("record-mic", true);
-            m->setSettingValue<int64_t>("mic-device-index", -1);
-            m->setSettingValue<double>("mic-volume", 1.0);
-            m->setSettingValue<double>("game-volume", 1.0);
-            m->setSettingValue<double>("mic-noise-gate", 0.01);
+            m->setSettingValue<bool>("session-report", true);
+            m->setSettingValue<bool>("health-alerts", true);
+            m->setSettingValue<bool>("gpu-nv12-shader", false);
+            m->setSettingValue<bool>("fast-color-path", false);
+            m->setSettingValue<bool>("gpu-downscale", false);
+            m->setSettingValue<std::string>("ffmpeg-priority", "Below Normal");
+            m->setSettingValue<std::string>("language", keepLanguage);
             SettingsCache::get().refreshAll();
+            if (AudioCapture::get().isMicDeviceRunning()) AudioCapture::get().restartMicrophone();
             rebuildUI();
             Notification::create(Localization::tr("reset_done"), NotificationIcon::Success)->show();
         }
@@ -1229,7 +1243,7 @@ void ShadowRecPopup::onOpenFolder(CCObject*) {
         outPath = Mod::get()->getSaveDir() / "clips";
     }
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(outPath.string()), ec);
+    std::filesystem::create_directories(srFsPathFromUtf8(outPath.string()), ec);
     file::openFolder(outPath);
 }
 
@@ -1239,11 +1253,12 @@ void ShadowRecPopup::onOpenSettings(CCObject*) {
 
 void ShadowRecPopup::refreshExtraButton() {
     if (!m_extraBtn || !m_extraLbl) return;
-    int n = enabledExtraCount();
+    int n = mixerTrackCount();
     if (n == m_lastExtraCount) return;
     m_lastExtraCount = n;
-    char const* word = Localization::isSpanish() ? "PISTAS" : "TRACKS";
-    m_extraLbl->setString((n > 0 ? std::format("+{} {}", n, word) : std::format("+ {}", word)).c_str());
+    bool es = Localization::isSpanish();
+    char const* word = n == 1 ? (es ? "PISTA" : "TRACK") : (es ? "PISTAS" : "TRACKS");
+    m_extraLbl->setString(std::format("{} {}", n, word).c_str());
     m_extraLbl->limitLabelWidth(48.f, 0.5f, 0.1f);
 }
 

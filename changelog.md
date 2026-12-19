@@ -1,4 +1,27 @@
 # Changelog
+## v1.4.14
+- Performance: replay snapshots taken when stopping a session (save on exit / completion saves) now copy in the worker thread and overlap with the writer-thread shutdown, instead of blocking the render thread for the whole ring copy.
+- Performance: the FFmpeg watchdog wakes every 100 ms instead of 250 ms, so stopping or restarting a session waits less on it (same 5 s / 10 s check periods).
+- Performance: extra app tracks copy WASAPI packets straight into the ring buffer without an intermediate buffer.
+- Audio mixer: the TRACKS button shows the total number of mixer tracks (Game + Mic + enabled extras with an app, up to 5). Extra rows report "not started" while recording if an enabled track was not launched (for example unsupported OS or skipped after an error).
+- Audio: all audio inputs are forced to 48 kHz in FFmpeg, keeping mixed tracks consistent even when the game output rate differs.
+- Fix: extra-track sessions retry without extras when FFmpeg fails even if an extra track failed to start, not only when it was actively capturing.
+- Fix: idle microphone release can no longer race with a newly starting session and leave the mic stopped while recording.
+- Fix: no duplicate replay save when dying/restarting immediately after completing a level, or when quitting during the completion save.
+- Fix: missing FFmpeg now shows the built-in 1-click download prompt when starting a recording (it was only reachable after a failed launch before).
+- Docs: help and guide texts now refer to the TRACKS button by its current name.
+- README rewritten in plain English; updated version to v1.4.14.
+## v1.4.13
+- 480p: fixed output width to 852x480 (NV12 requires width divisible by 4). The stored setting value remains `854x480` and both values are accepted.
+- Non-ASCII Windows paths: save folder, FFmpeg probe/launch, 1-click PowerShell download (UTF-16LE `-EncodedCommand`), named pipes, remux/save paths, session report paths, and "Open Clips" folder creation now use UTF-8/UTF-16 conversions instead of ANSI.
+- Encoder fallback: manually selected GPU encoders (NVENC/AMF/QSV, including HEVC) now also fall back to `libx264` when encoding fails, instead of only Auto mode. The fallback is latched and reported in the status/report.
+- Runtime GPU path failures (NV12 conversion, Direct GPU Color, Downscale on GPU) now trigger a pipeline restart with the failing path reported instead of silently continuing.
+- Replay Buffer RAM: single shared estimate/pre-allocation formula; pre-allocation is 4 MB aligned (8-512 MB) and capped to 1/8 of available RAM; fallback to normal allocation if pre-allocation fails; on-the-fly growth limited to 1.5x and capped at 512 MB; frame buffer pool cleared when frame size changes.
+- Audio: microphone init/restart runs asynchronously on one worker thread; mic device list cached for 5 s; current mic name is mutex-protected.
+- Popup: "Recom./Defaults" now restores every `mod.json` setting (keeping language); removed dead whitelist-clear UI code; reduced per-tick allocations/string formatting; status text refresh throttled without delaying state changes; fixed inverted drop-status color in Direct mode.
+- Direct mode: deaths no longer stop/restart recording (chapter markers only); a pending completion save is flushed before reset/exit; auto-started Practice Mode sessions are stopped and discarded when `Record in Practice Mode` is OFF (on death, completion or exit), even if `Save on Exit` is ON.
+- Texts: localized mute labels (`ON` / `MUTE`, `ON` / `MUDO`), consistent `Defaults`/`Recom.` label, updated Direct-mode and Practice notes in the in-game guide, refreshed README, synchronized RAM estimate numbers, bumped version to v1.4.13.
+- CI: pinned miniaudio.h download to version 0.11.21.
 ## v1.4.12
 - Attempt Clips (on by default): replays saved on death or level completion start at the attempt, without restarting FFmpeg.
 ## v1.4.11

@@ -147,18 +147,46 @@ void AudioCapture::init() {
     m_initialized = true;
 }
 
-void AudioCapture::ensureMicrophoneReady() {
-    if (m_micRunning.load(std::memory_order_relaxed) || m_micInitInFlight.exchange(true)) return;
-    // Settings/strings are read here on the main thread; device init (100-500 ms) runs in the background.
-    int idx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
-    std::string defName = Localization::tr("win_default");
-    std::thread([this, idx, defName]() {
-        {
-            std::lock_guard<std::mutex> lk(m_micMutex);
-            if (!m_maDevice) initMicrophone(idx, defName);
+std::string AudioCapture::getCurrentMicName() const {
+    std::lock_guard<std::mutex> lk(m_micNameMutex);
+    return m_currentMicName;
+}
+
+// Serializes all microphone open/reopen operations on one background worker: the render thread
+// never waits on WASAPI/miniaudio device init (100-500 ms each).
+void AudioCapture::enqueueMicInit() {
+    {
+        std::lock_guard<std::mutex> lk(m_micReqMutex);
+        m_micPending = true;
+        if (m_micWorkerRunning) return;
+        m_micWorkerRunning = true;
+    }
+    std::thread([this]() {
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lk(m_micReqMutex);
+                if (!m_micPending) {
+                    m_micWorkerRunning = false;
+                    return;
+                }
+                m_micPending = false;
+            }
+            int idx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
+            std::string defName = Localization::tr("win_default");
+            {
+                std::lock_guard<std::mutex> lk(m_micMutex);
+                if (m_micWanted.load(std::memory_order_relaxed)) initMicrophone(idx, defName);
+            }
         }
-        m_micInitInFlight.store(false);
     }).detach();
+}
+
+void AudioCapture::ensureMicrophoneReady() {
+    m_micWanted.store(true, std::memory_order_relaxed);
+    // If it is already running and not being released, keep it; a fresh request only matters
+    // while the idle timer is stopping it or after it was released.
+    if (m_micRunning.load(std::memory_order_relaxed) && !m_micStopping.load(std::memory_order_acquire)) return;
+    enqueueMicInit();
 }
 
 void AudioCapture::initFMODTap() {
@@ -213,14 +241,30 @@ static std::vector<AudioDeviceInfo> enumerateMicrophonesUncached() {
 }
 
 std::vector<AudioDeviceInfo> AudioCapture::getAvailableMicrophones() {
-    // Enumerating builds a ma_context (50-300 ms): cache briefly so opening the popup never hitches the render thread.
-    static std::vector<AudioDeviceInfo> s_cache;
-    static uint64_t s_cacheMs = 0;
+    // Enumerating builds a ma_context (50-300 ms), so the UI gets the cached list instantly and
+    // an older-than-5s cache is refreshed in the background (stale-while-revalidate).
     uint64_t nowMs = GetTickCount64();
-    if (s_cache.size() > 1 && nowMs - s_cacheMs < 5000) return s_cache;
-    s_cache = enumerateMicrophonesUncached();
-    s_cacheMs = nowMs;
-    return s_cache;
+    uint64_t cachedMs = m_micCacheMs.load(std::memory_order_acquire);
+    std::vector<AudioDeviceInfo> out;
+    {
+        std::lock_guard<std::mutex> lk(m_micListMutex);
+        out = m_cachedMics;
+    }
+    if (out.empty()) out.push_back({ -1, Localization::tr("win_default") });
+    if (cachedMs == 0 || nowMs - cachedMs >= 5000) {
+        if (!m_micListRefreshing.exchange(true, std::memory_order_acq_rel)) {
+            std::thread([this]() {
+                auto fresh = enumerateMicrophonesUncached();
+                {
+                    std::lock_guard<std::mutex> lk(m_micListMutex);
+                    m_cachedMics = std::move(fresh);
+                }
+                m_micCacheMs.store(GetTickCount64(), std::memory_order_release);
+                m_micListRefreshing.store(false, std::memory_order_release);
+            }).detach();
+        }
+    }
+    return out;
 }
 
 void AudioCapture::initMicrophone(int selectedIdx, std::string defName) {
@@ -243,13 +287,17 @@ void AudioCapture::initMicrophone(int selectedIdx, std::string defName) {
     m_maContext = ctx;
 
     ma_device_id* pTargetDeviceID = nullptr;
-    m_currentMicName = defName;
+    {
+        std::lock_guard<std::mutex> lk(m_micNameMutex);
+        m_currentMicName = defName;
+    }
 
     ma_device_info* pCaptureInfos = nullptr;
     ma_uint32 captureCount = 0;
     if (selectedIdx >= 0 && ma_context_get_devices(ctx, nullptr, nullptr, &pCaptureInfos, &captureCount) == MA_SUCCESS) {
         if (static_cast<ma_uint32>(selectedIdx) < captureCount) {
             pTargetDeviceID = &pCaptureInfos[selectedIdx].id;
+            std::lock_guard<std::mutex> lk(m_micNameMutex);
             m_currentMicName = pCaptureInfos[selectedIdx].name;
         }
     }
@@ -272,28 +320,37 @@ void AudioCapture::initMicrophone(int selectedIdx, std::string defName) {
 }
 
 void AudioCapture::restartMicrophone() {
-    int idx = static_cast<int>(Mod::get()->getSettingValue<int64_t>("mic-device-index"));
-    std::string defName = Localization::tr("win_default");
-    std::lock_guard<std::mutex> lk(m_micMutex);
-    initMicrophone(idx, defName);
+    // Prev/Next mic runs on the render thread: hand the device reopen (up to ~500 ms) to the worker.
+    m_micWanted.store(true, std::memory_order_relaxed);
+    enqueueMicInit();
 }
 
-void AudioCapture::stopMicrophone() {
-    std::lock_guard<std::mutex> lk(m_micMutex);
-    m_micRunning.store(false, std::memory_order_relaxed);
-    s_micPeakShared.store(0.0f);
-    if (m_maDevice) {
-        auto* device = static_cast<ma_device*>(m_maDevice);
-        ma_device_uninit(device);
-        delete device;
-        m_maDevice = nullptr;
+void AudioCapture::stopMicrophone(bool force) {
+    {
+        std::lock_guard<std::mutex> lk(m_micReqMutex);
+        if (!force && m_micWanted.load(std::memory_order_relaxed)) return;
+        m_micWanted.store(false, std::memory_order_relaxed);
+        m_micPending = false;
+        m_micStopping.store(true, std::memory_order_release);
     }
-    if (m_maContext) {
-        auto* ctx = static_cast<ma_context*>(m_maContext);
-        ma_context_uninit(ctx);
-        delete ctx;
-        m_maContext = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_micMutex);
+        m_micRunning.store(false, std::memory_order_relaxed);
+        s_micPeakShared.store(0.0f);
+        if (m_maDevice) {
+            auto* device = static_cast<ma_device*>(m_maDevice);
+            ma_device_uninit(device);
+            delete device;
+            m_maDevice = nullptr;
+        }
+        if (m_maContext) {
+            auto* ctx = static_cast<ma_context*>(m_maContext);
+            ma_context_uninit(ctx);
+            delete ctx;
+            m_maContext = nullptr;
+        }
     }
+    m_micStopping.store(false, std::memory_order_release);
 }
 
 void AudioCapture::shutdown() {

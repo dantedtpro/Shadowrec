@@ -78,6 +78,7 @@ public:
     void handleWindowResize(int newW, int newH);
     size_t getCurrentRamUsageMB() const;
     double getBufferedSeconds() const;
+    uint64_t getCapturedFrames() const { return m_capturedFrames.load(std::memory_order_relaxed); }
     bool hasFirstVideoFrameSent() const { return m_firstVideoFrameSent.load(std::memory_order_acquire); }
     void recordAudioDrop() { m_audioDrops.fetch_add(1, std::memory_order_relaxed); }
     uint64_t getAudioDrops() const { return m_audioDrops.load(std::memory_order_relaxed); }
@@ -86,6 +87,10 @@ public:
     }
     std::string getActiveEncoderTag() const;
     void probeHardwareEncoderAsync();
+    // Called from the render thread if the NV12 FBO fails at real size: restarts once without NV12.
+    void reportGpuNv12RuntimeFailure();
+    // Called from the render thread if the GPU downscale FBO fails at real size: restarts once without it.
+    void reportGpuScaleRuntimeFailure();
     bool isFFmpegAvailable() const;
     bool isDownloadingFFmpeg() const { return m_downloadingFFmpeg.load(std::memory_order_relaxed); }
     void downloadFFmpegAsync();
@@ -120,6 +125,9 @@ private:
     void ffmpegWatchdogLoop(uint64_t sessionToken);
     void cleanupHandles();
     void trimReplayBuffer();
+    void appendToRingBuffer(const uint8_t* data, size_t len);
+    void schedulePipelineRestart(std::string const& warnEs, std::string const& warnEn);
+    void markCpuEncoderFallback();
 
     std::atomic<bool> m_active{false};
     std::atomic<bool> m_writerRunning{false};
@@ -130,6 +138,7 @@ private:
     std::atomic<uint64_t> m_droppedFrames{0};
     std::atomic<uint64_t> m_paddedFrames{0};
     std::atomic<uint64_t> m_audioDrops{0};
+    std::atomic<uint64_t> m_capturedFrames{0};
     std::atomic<uint64_t> m_sessionToken{0};
 
     int m_srcWidth = 0;
@@ -143,12 +152,17 @@ private:
     std::atomic<int> m_pendingResizeH{0};
     std::atomic<uint64_t> m_lastResizeReqMs{0};
     std::atomic<bool> m_ffmpegFailed{false};
+    std::atomic<bool> m_nv12RuntimeFailed{false};
+    std::atomic<bool> m_gpuScaleRuntimeFailed{false};
     int m_fps = 60;
     std::string m_resolvedEncoder = "libx264";
     std::atomic<bool> m_gpuProbeDone{false};
     std::atomic<bool> m_downloadingFFmpeg{false};
     std::string m_probedAutoEncoder = "";
     mutable std::mutex m_probeMutex;
+    // Manual GPU encoder failure latch (until GD restarts or the setting changes).
+    std::atomic<bool> m_encoderFallback{false};
+    std::string m_fallbackSetting;
 
     HANDLE m_hPipeVideo = INVALID_HANDLE_VALUE;
     HANDLE m_hPipeGameAudio = INVALID_HANDLE_VALUE;
@@ -158,6 +172,9 @@ private:
     bool m_extraActive[kMaxExtraTracks] = {false, false, false};
     // Set after FFmpeg failed with extra tracks active: record without them until GD restarts.
     std::atomic<bool> m_skipExtras{false};
+    // True if the current session asked FFmpeg for extra inputs (even if one failed to start),
+    // so a failed FFmpeg launch can retry without them.
+    bool m_sessionHadExtras = false;
     // "Direct GPU color": BGRA straight to NVENC/AMF. Disabled until GD restarts if FFmpeg fails with it.
     bool m_usedFastColor = false;
     std::atomic<bool> m_fastColorFailed{false};
@@ -171,6 +188,7 @@ private:
     std::thread m_micAudioThread;
     std::thread m_replayReaderThread;
     std::thread m_watchdogThread;
+    std::thread m_resizeThread;
 
     std::mutex m_poolMutex;
     std::vector<std::vector<uint8_t>> m_framePool;
@@ -190,7 +208,7 @@ private:
     uint64_t m_ringWritePos = 0;
     uint64_t m_ringGen = 0; // bumped (under m_replayMutex) whenever positions are rebased
     std::deque<RingChunkMeta> m_ringMeta;
-    void appendToRingBuffer(const uint8_t* data, size_t len);
+    // Replay reader thread only (copies/swaps under m_replayMutex when needed).
     bool copyRingSnapshot(std::unique_ptr<uint8_t[]>& out, size_t& outSize, std::chrono::steady_clock::time_point since = {});
     std::chrono::steady_clock::time_point m_attemptStart{}; // main thread only
     std::atomic<int> m_snapshotsInFlight{0};

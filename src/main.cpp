@@ -48,7 +48,7 @@ class $modify(ShadowDirector, CCDirector) {
                 static std::atomic<bool> s_stopping{false};
                 if (!s_stopping.exchange(true)) {
                     std::thread([]() {
-                        AudioCapture::get().stopMicrophone();
+                        AudioCapture::get().stopMicrophone(false);
                         s_stopping.store(false);
                     }).detach();
                 }
@@ -217,15 +217,16 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         std::string m_pendingCompleteTag;
     };
 
-    void flushPendingCompleteSave() {
-        if (!m_fields->m_pendingCompleteSave) return;
+    bool flushPendingCompleteSave() {
+        if (!m_fields->m_pendingCompleteSave) return false;
         this->stopActionByTag(774422);
         m_fields->m_pendingCompleteSave = false;
         std::string tag = m_fields->m_pendingCompleteTag;
         bool isRep = m_fields->m_pendingCompleteReplay;
-        if (!RecorderManager::get().isActive()) return;
+        if (!RecorderManager::get().isActive()) return false;
         if (isRep) {
             RecorderManager::get().saveReplayBuffer(tag, true, RecorderManager::get().attemptStart());
+            return true;
         } else if (m_fields->m_startedByLevelEntry) {
             RecorderManager::get().stopSession(true, tag);
             m_fields->m_startedByLevelEntry = false;
@@ -235,7 +236,9 @@ class $modify(ShadowPlayLayer, PlayLayer) {
                     : "Recording stopped after level completion (re-enter or press F10 to record again)",
                 NotificationIcon::Info
             )->show();
+            return true;
         }
+        return false;
     }
 
     void onDelayedLevelCompleteSave() {
@@ -269,14 +272,14 @@ class $modify(ShadowPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
-        flushPendingCompleteSave();
+        bool completionJustSaved = flushPendingCompleteSave();
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool isReplay = RecorderManager::get().isReplayBufferMode();
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
-        bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
 
         // Auto-save New Best / All Attempts on death (works for BOTH Replay Buffer and Direct Recording!)
-        if (RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
+        // Skip when this same reset already flushed a pending level-completion save to avoid duplicate clips.
+        if (!completionJustSaved && RecorderManager::get().isActive() && (!m_isPracticeMode || allowPractice)) {
             int currentPct = this->getCurrentPercentInt();
             int minPct = static_cast<int>(Mod::get()->getSettingValue<int64_t>("min-percent-save"));
             auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
@@ -307,11 +310,13 @@ class $modify(ShadowPlayLayer, PlayLayer) {
                 if (shouldKeep) {
                     RecorderManager::get().saveReplayBuffer(smartTag, true, RecorderManager::get().attemptStart());
                 }
-            } else if (scope != "Always in GD" && !saveOnExit && m_fields->m_startedByLevelEntry) {
-                RecorderManager::get().stopSession(shouldKeep, smartTag);
-                m_fields->m_startedByLevelEntry = false;
             }
-        } else if (scope != "Always in GD" && !isReplay && !saveOnExit && m_fields->m_startedByLevelEntry) {
+            // Direct mode: one continuous recording per level entry. Deaths only add chapter markers
+            // (above) - FFmpeg is never stopped/restarted on death, so there is no recording hitch and
+            // the whole run up to the completion/exit stays in a single file.
+        }
+        if (scope != "Always in GD" && m_fields->m_startedByLevelEntry && m_isPracticeMode && !allowPractice) {
+            // Practice Mode is excluded from automatic level recording unless "Record Practice" is ON.
             RecorderManager::get().stopSession(false);
             m_fields->m_startedByLevelEntry = false;
         }
@@ -319,24 +324,20 @@ class $modify(ShadowPlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         RecorderManager::get().markAttemptStart();
         m_fields->m_attemptStartPct = this->getCurrentPercentInt();
-
-        bool autoEnter = Mod::get()->getSettingValue<bool>("auto-record-on-enter");
-        if (scope != "Always in GD" && !isReplay && !saveOnExit && autoEnter && !RecorderManager::get().isActive()) {
-            if ((!m_isPracticeMode || allowPractice) && isLevelEligibleByScope(m_level)) {
-                auto sz = CCEGLView::sharedOpenGLView()->getFrameSize();
-                VideoCapture::get().reset();
-                if (RecorderManager::get().startSession(m_level->m_levelName, static_cast<int>(sz.width), static_cast<int>(sz.height))) {
-                    m_fields->m_startedByLevelEntry = true;
-                }
-            }
-        }
     }
 
     void levelComplete() {
         PlayLayer::levelComplete();
         if (!RecorderManager::get().isActive()) return;
         bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
-        if (m_isPracticeMode && !allowPractice) return;
+        if (m_isPracticeMode && !allowPractice) {
+            auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
+            if (scope != "Always in GD" && m_fields->m_startedByLevelEntry) {
+                RecorderManager::get().stopSession(false);
+                m_fields->m_startedByLevelEntry = false;
+            }
+            return;
+        }
 
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         auto saveMode = Mod::get()->getSettingValue<std::string>("save-mode");
@@ -369,12 +370,14 @@ class $modify(ShadowPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
-        flushPendingCompleteSave();
+        bool completionJustSaved = flushPendingCompleteSave();
         auto scope = Mod::get()->getSettingValue<std::string>("record-scope");
         bool saveOnExit = Mod::get()->getSettingValue<bool>("save-on-exit");
+        bool allowPractice = Mod::get()->getSettingValue<bool>("record-practice");
 
         if (scope != "Always in GD" && RecorderManager::get().isActive() && m_fields->m_startedByLevelEntry) {
-            RecorderManager::get().stopSession(saveOnExit, "Exit");
+            bool discardPractice = m_isPracticeMode && !allowPractice;
+            RecorderManager::get().stopSession(saveOnExit && !discardPractice && !completionJustSaved, "Exit");
             m_fields->m_startedByLevelEntry = false;
         }
         PlayLayer::onQuit();

@@ -5,9 +5,9 @@
 	},
 	"id": "shadowrec.gd-shadowrec",
 	"name": "GD ShadowRec",
-	"version": "v1.4.12",
+	"version": "v1.4.14",
 	"developer": "ShadowRec",
-	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and live 2-track audio.",
+	"description": "Hardware-accelerated screen recorder & contiguous-RAM Replay Buffer for Geometry Dash with 1-Click Raw/Demonlist Mode, crash recovery, and up to 5 audio tracks (Game, Mic, 3 apps).",
 	"dependencies": {
 		"geode.node-ids": ">=v1.13.0"
 	},
@@ -45,13 +45,13 @@
 		"replay-buffer-mode": {
 			"type": "bool",
 			"name": "Replay Buffer Mode (smooth RAM)",
-			"description": "Keeps the last X seconds compressed in RAM (~55 MB at 45s / 16 Mbps CQP) with zero disk writes until you save.\nRecommended: ON.",
+			"description": "Keeps the last X seconds compressed in RAM (~55 MB at 45s / 16 Mbps CQP, 2 tracks; cap 512 MB) with zero disk writes until you save.\nRecommended: ON.",
 			"default": true
 		},
 		"replay-seconds": {
 			"type": "int",
 			"name": "Replay Duration (Seconds)",
-			"description": "Seconds kept in RAM. Approx RAM at 16 Mbps CQP: 30s ~38 MB, 45s ~56 MB, 60s ~75 MB.\nRecommended: 45 seconds.",
+			"description": "Seconds kept in RAM. Estimate = seconds x (video Mbps x 0.55 in CQP x 0.62 for HEVC + audio kbps x tracks / 1000) / 8 x 1.06, clamped to 8-512 MB. At 16 Mbps CQP, AAC 192 kbps, 2 tracks: 30s ~37 MB, 45s ~55 MB, 60s ~73 MB.\nRecommended: 45 seconds.",
 			"default": 45,
 			"min": 10,
 			"max": 300
@@ -142,7 +142,7 @@
 		"resolution": {
 			"type": "string",
 			"name": "Output Resolution",
-			"description": "Output video resolution. 'Native (GD Window)' avoids scaling overhead.",
+			"description": "Output video resolution. 'Native (GD Window)' avoids scaling overhead. 480p encodes at 852x480 (NV12-compatible width).",
 			"default": "Native",
 			"one-of": [
 				"Native",
