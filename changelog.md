@@ -1,4 +1,6 @@
 # Changelog
+## v1.4.15
+- Version bump with all v1.4.14 changes, including the fix for the GitHub Actions build error in `AudioCapture.cpp` (`getCurrentMicName()` now locks a `mutable` mutex).
 ## v1.4.14
 - Performance: replay snapshots taken when stopping a session (save on exit / completion saves) now copy in the worker thread and overlap with the writer-thread shutdown, instead of blocking the render thread for the whole ring copy.
 - Performance: the FFmpeg watchdog wakes every 100 ms instead of 250 ms, so stopping or restarting a session waits less on it (same 5 s / 10 s check periods).
@@ -8,6 +10,7 @@
 - Fix: extra-track sessions retry without extras when FFmpeg fails even if an extra track failed to start, not only when it was actively capturing.
 - Fix: idle microphone release can no longer race with a newly starting session and leave the mic stopped while recording.
 - Fix: no duplicate replay save when dying/restarting immediately after completing a level, or when quitting during the completion save.
+- Fix: `AudioCapture::getCurrentMicName()` compilation error (const method locking a non-mutable mutex).
 - Fix: missing FFmpeg now shows the built-in 1-click download prompt when starting a recording (it was only reachable after a failed launch before).
 - Docs: help and guide texts now refer to the TRACKS button by its current name.
 - README rewritten in plain English; updated version to v1.4.14.

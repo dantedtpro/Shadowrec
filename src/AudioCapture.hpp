@@ -44,7 +44,7 @@ private:
     bool m_micWorkerRunning = false;
     std::atomic<bool> m_micWanted{false};
     std::atomic<bool> m_micStopping{false};
-    std::mutex m_micNameMutex;
+    mutable std::mutex m_micNameMutex;
     std::mutex m_micListMutex;
     std::vector<AudioDeviceInfo> m_cachedMics;
     std::atomic<uint64_t> m_micCacheMs{0};
